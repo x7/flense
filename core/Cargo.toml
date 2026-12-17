@@ -1,0 +1,33 @@
+[package]
+name = "flense-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+flate2 = "1"
+fontdb = "0.24"
+h263-rs = { git = "https://github.com/ruffle-rs/h263-rs", rev = "8215bc7a716f0aa7e0a9bbe97af76c97ac0bfb82" }
+h263-rs-deblock = { git = "https://github.com/ruffle-rs/h263-rs", rev = "8215bc7a716f0aa7e0a9bbe97af76c97ac0bfb82" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+nihav_codec_support = { git = "https://github.com/ruffle-rs/nihav-vp6", rev = "12d0bdf10a85641dc2de3d6900c747894431ed77" }
+nihav_core = { git = "https://github.com/ruffle-rs/nihav-vp6", rev = "12d0bdf10a85641dc2de3d6900c747894431ed77" }
+nihav_duck = { git = "https://github.com/ruffle-rs/nihav-vp6", rev = "12d0bdf10a85641dc2de3d6900c747894431ed77" }
+parking_lot = "0.12"
+rayon = "1"
+swf = "0.5"
+tiny-skia = "0.11"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "adpcm", "ogg", "vorbis", "flac"] }
+ttf-parser = "0.25"
+usvg = { version = "0.45", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flash-lso = "0.7"
+aes = "0.8"
+cbc = "0.1"
+sha2 = "0.10"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Threading"] }

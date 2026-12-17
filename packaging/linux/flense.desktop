@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Flense
+Comment=Open, edit and export Flash files
+Exec=flense %F
+Icon=flense
+Terminal=false
+Categories=Development;Graphics;
+MimeType=application/x-shockwave-flash;application/vnd.adobe.flash.movie;
+StartupWMClass=flense
