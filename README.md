@@ -42,6 +42,14 @@ It does the job people use JPEXS for, in a native window with no Java to install
 
 ## Install
 
+Download the [latest build](https://github.com/x7/flense/releases/latest). Each one has the app and `flense-cli` in it.
+
+- **Windows:** unpack the `windows` zip and run `flense.exe`.
+- **macOS:** unpack the `macos` zip and move `Flense.app` to Applications. It runs on Apple silicon and Intel. The app isn't notarized, so macOS will ask you to allow it in Privacy & Security the first time.
+- **Linux (x86-64):** install the `.deb`, or unpack the `.tar.gz` and run `flense`, or `install.sh` to add it to your app menu.
+
+### From source
+
 You need Rust 1.95 or newer.
 
 ```sh

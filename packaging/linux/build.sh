@@ -8,7 +8,7 @@ here=packaging/linux
 tmp=$(mktemp -d)
 trap 'rm -r "$tmp"' EXIT
 
-cargo build --release
+cargo build --release --locked
 mkdir -p dist
 
 flat=$tmp/flense-$version
