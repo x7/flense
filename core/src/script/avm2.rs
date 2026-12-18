@@ -692,8 +692,7 @@ impl Abc {
             }
             Op::Pop => {
                 let e = b.pop();
-                let silent = matches!(e, Expr::Dup(..)) || (e.is_pure() && !matches!(e, Expr::Entry(_)));
-                if !silent {
+                if !e.silent_pop() {
                     b.stmts.push(Stmt::Expr(e));
                 }
             }

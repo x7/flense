@@ -173,6 +173,13 @@ impl Expr {
         }
     }
 
+    pub fn silent_pop(&self) -> bool {
+        let mut reads = false;
+        self.clone().walk(&mut |e| reads |= matches!(e, Expr::Member(..) | Expr::Index(..)));
+
+        matches!(self, Expr::Dup(..)) || (self.is_pure() && !reads && !matches!(self, Expr::Entry(_)))
+    }
+
     pub fn count_name(&self, want: &str) -> usize {
         let mut n = 0;
         self.clone().walk(&mut |e| n += matches!(e, Expr::Name(s) if s == want) as usize);
