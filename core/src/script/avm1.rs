@@ -700,9 +700,10 @@ fn find_for_in(g: &mut Graph) {
     }
 }
 
-fn case_test(e: &Expr) -> Option<(&Expr, &Expr)> {
+fn case_test(e: &Expr) -> Option<Vec<(&Expr, &Expr)>> {
     match e {
-        Expr::Binary("===", l, r) => Some((l, r)),
+        Expr::Binary("===", l, r) => Some(vec![(&**l, &**r)]),
+        Expr::Binary("||", l, r) => Some([case_test(l)?, case_test(r)?].concat()),
         _ => None,
     }
 }
@@ -710,24 +711,28 @@ fn case_test(e: &Expr) -> Option<(&Expr, &Expr)> {
 fn find_switches(g: &mut Graph) {
     for b in 0..g.blocks.len() {
         let (subject, reg, first, hit, mut next) = match &g.blocks[b].term {
-            Term::Cond(e, yes, no) => match case_test(e) {
-                Some((Expr::Assign("=", r, v), test)) => ((**v).clone(), (**r).clone(), test.clone(), *yes, *no),
+            Term::Cond(e, yes, no) => match case_test(e).as_deref() {
+                Some([(Expr::Assign("=", r, v), test), rest @ ..]) if rest.iter().all(|(l, _)| *l == &**r) => {
+                    let tests = std::iter::once(*test).chain(rest.iter().map(|(_, t)| *t)).map(|t| Some(t.clone())).collect::<Vec<_>>();
+
+                    ((**v).clone(), (**r).clone(), tests, *yes, *no)
+                }
                 _ => continue,
             },
             _ => continue,
         };
-        let mut cases = vec![(vec![Some(first)], hit)];
+        let mut cases = vec![(first, hit)];
         let mut eaten = Vec::new();
         loop {
             let block = &g.blocks[next];
             let test = match &block.term {
-                Term::Cond(e, yes, no) if block.stmts.is_empty() && block.out.is_empty() => case_test(e).filter(|(l, _)| **l == reg).map(|(_, t)| (t.clone(), *yes, *no)),
+                Term::Cond(e, yes, no) if block.stmts.is_empty() && block.out.is_empty() => case_test(e).filter(|l| l.iter().all(|(l, _)| **l == reg)).map(|l| (l.into_iter().map(|(_, t)| Some(t.clone())).collect::<Vec<_>>(), *yes, *no)),
                 _ => None,
             };
             match test.filter(|_| !eaten.contains(&next)) {
                 Some((t, yes, no)) => {
                     eaten.push(next);
-                    cases.push((vec![Some(t)], yes));
+                    cases.push((t, yes));
                     next = no;
                 }
                 None => break,
