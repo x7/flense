@@ -280,6 +280,22 @@ impl Avm1 {
             }
             Action::Pop => {
                 let e = b.pop();
+                if let Expr::Assign("=", to, v) = &e
+                    && matches!(**to, Expr::Name(_))
+                    && let Some(top) = b.out.last_mut()
+                    && undup(top.clone()) == **to
+                    && let Expr::Binary(op @ ("+" | "-"), l, r) = &**v
+                    && *l == *to
+                    && **r == Expr::Int(1)
+                {
+                    let post = match *op {
+                        "+" => "++",
+                        _ => "--",
+                    };
+                    *top = Expr::Post(to.clone(), post);
+                    return;
+                }
+
                 if !e.silent_pop() {
                     b.stmts.push(Stmt::Expr(e));
                 }

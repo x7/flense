@@ -78,3 +78,11 @@ fn as2_keeps_its_source() {
     assert_eq!(apply(&mut doc, &once).unwrap(), once);
     assert!(once.contains("total += i;") && once.contains("onRelease = function()"));
 }
+
+#[test]
+fn as2_register_post_increment_reads_the_old_value() {
+    let mut doc = movie(&[Tag::DoAction(&[0]), Tag::ShowFrame]);
+    let text = "function fill(list) {\n    var _loc1_ = 0;\n    var _loc2_ = list.length;\n    while(_loc2_--) {\n        list[_loc1_++] = _loc2_;\n    }\n    return _loc1_;\n}\n";
+
+    assert_eq!(apply(&mut doc, text).unwrap(), text);
+}
