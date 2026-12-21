@@ -23,6 +23,7 @@ pub struct Clip {
     pub format: SoundFormat,
     pub blocks: Vec<Vec<u8>>,
     pub delay: usize,
+    pub samples: Option<usize>,
 }
 
 pub fn describe(f: &SoundFormat) -> String {
@@ -54,7 +55,7 @@ pub fn clip(doc: &Document, id: u16) -> Result<Clip> {
 
             let seek = s.data.get(..skip).filter(|b| b.len() == 2).map(|b| i16::from_le_bytes([b[0], b[1]]).max(0) as usize).unwrap_or(0);
 
-            Ok(Clip { format: s.format, blocks: vec![s.data[skip..].to_vec()], delay: seek })
+            Ok(Clip { format: s.format, blocks: vec![s.data[skip..].to_vec()], delay: seek, samples: Some(s.num_samples as usize) })
         }
         _ => bail!("character {id} is not a sound"),
     }
@@ -73,7 +74,7 @@ pub fn stream(doc: &Document, sprite: Option<u16>) -> Option<Clip> {
     let mut out: Option<Clip> = None;
     for t in tags.iter().filter(|t| matches!(t.kind(), Some(TagCode::SoundStreamHead | TagCode::SoundStreamHead2 | TagCode::SoundStreamBlock))) {
         match t.parse(doc.version()) {
-            Ok(Tag::SoundStreamHead(h) | Tag::SoundStreamHead2(h)) if out.is_none() => out = Some(Clip { format: h.stream_format, blocks: Vec::new(), delay: 0 }),
+            Ok(Tag::SoundStreamHead(h) | Tag::SoundStreamHead2(h)) if out.is_none() => out = Some(Clip { format: h.stream_format, blocks: Vec::new(), delay: 0, samples: None }),
             Ok(Tag::SoundStreamBlock(b)) => push_block(&mut out, b),
             _ => {}
         }
@@ -124,21 +125,22 @@ fn adpcm(data: &[u8], stereo: bool, out: &mut Vec<i16>) {
     let size = b.take(2).unwrap_or(0) as usize + 2;
     let wide = 1 + stereo as usize;
     let table = SHIFTS[size - 2];
-    loop {
+    let start = out.len();
+    'packets: loop {
         let mut state = [(0i32, 0i32); 2];
         for s in state.iter_mut().take(wide) {
             match (b.take(16), b.take(6)) {
                 (Some(v), Some(i)) => *s = (v as u16 as i16 as i32, i.min(88) as i32),
-                _ => return,
+                _ => break 'packets,
             }
         }
 
         out.extend(state.iter().take(wide).map(|s| s.0 as i16));
         for _ in 0..4095 * wide {
-            let ch = out.len() % wide;
+            let ch = (out.len() - start) % wide;
             let code = match b.take(size) {
                 Some(c) => c as i32,
-                None => return,
+                None => break 'packets,
             };
             let sign = 1 << (size - 1);
             let mag = code & (sign - 1);
@@ -158,6 +160,9 @@ fn adpcm(data: &[u8], stereo: bool, out: &mut Vec<i16>) {
             out.push(state[ch].0 as i16);
         }
     }
+
+    // A block ends on a byte, so its padding can read as a stray code; a left sample without its right one is one.
+    out.truncate(out.len() - (out.len() - start) % wide);
 }
 
 fn mp3(data: Vec<u8>) -> Result<Pcm> {
@@ -202,7 +207,12 @@ impl Clip {
                     }
                 }
             }
-            AudioCompression::Adpcm => self.blocks.iter().for_each(|b| adpcm(b, f.is_stereo, &mut out.samples)),
+            AudioCompression::Adpcm => {
+                self.blocks.iter().for_each(|b| adpcm(b, f.is_stereo, &mut out.samples));
+                if let Some(n) = self.samples.filter(|n| *n > 0) {
+                    out.samples.truncate(n * out.channels as usize);
+                }
+            }
             AudioCompression::Mp3 => {
                 let mut p = mp3(self.blocks.concat())?;
                 let cut = match self.delay {
