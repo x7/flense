@@ -110,6 +110,16 @@ fn push_call(b: &mut Block, f: &str, n: usize) {
     b.out.push(simple_call(f, args));
 }
 
+// Add2 joins strings, so `x = x + 1` must not come back as `x++`, which only counts. Its 1 stays text, which never folds into ++.
+fn push_add(b: &mut Block) {
+    push_binary(b, "+");
+    if let Some(Expr::Binary(_, _, r)) = b.out.last_mut()
+        && **r == Expr::Int(1)
+    {
+        **r = lit("1");
+    }
+}
+
 fn nudge(b: &mut Block, op: &'static str) {
     let e = take(b);
     b.out.push(binary(op, e, Expr::Int(1)));
@@ -359,7 +369,8 @@ impl Avm1 {
 
     fn plain(&self, b: &mut Block, action: &Action) {
         match action {
-            Action::Add | Action::Add2 => push_binary(b, "+"),
+            Action::Add => push_binary(b, "+"),
+            Action::Add2 => push_add(b),
             Action::Subtract => push_binary(b, "-"),
             Action::Multiply => push_binary(b, "*"),
             Action::Divide => push_binary(b, "/"),

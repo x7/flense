@@ -157,6 +157,16 @@ fn push_unary(b: &mut Block, op: &'static str) {
     b.out.push(unary(op, e));
 }
 
+// add joins strings, so `s = s + 1` must not come back as `s++`, which only counts. Its 1 stays text, which never folds into ++.
+fn push_add(b: &mut Block) {
+    push_binary(b, "+");
+    if let Some(Expr::Binary(_, _, r)) = b.out.last_mut()
+        && **r == Expr::Int(1)
+    {
+        **r = lit("1");
+    }
+}
+
 fn nudge(b: &mut Block, op: &'static str) {
     let e = take(b);
     b.out.push(binary(op, e, Expr::Int(1)));
@@ -924,7 +934,8 @@ impl Abc {
 
     fn simple(&self, b: &mut Block, op: &Op) {
         match op {
-            Op::Add | Op::AddI => push_binary(b, "+"),
+            Op::Add => push_add(b),
+            Op::AddI => push_binary(b, "+"),
             Op::Subtract | Op::SubtractI => push_binary(b, "-"),
             Op::Multiply | Op::MultiplyI => push_binary(b, "*"),
             Op::Divide => push_binary(b, "/"),

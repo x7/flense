@@ -86,3 +86,16 @@ fn as2_register_post_increment_reads_the_old_value() {
 
     assert_eq!(apply(&mut doc, text).unwrap(), text);
 }
+
+#[test]
+fn adding_one_is_not_turned_into_a_count() {
+    let mut doc = movie(&[Tag::DoAction(&[0]), Tag::ShowFrame]);
+    let text = "var label = \"5\";\nlabel += 1;\n_root.box.title += 1;\nvar count = 0;\ncount++;\n";
+
+    assert_eq!(apply(&mut doc, text).unwrap(), text);
+
+    let mut doc = as3_movie();
+    let text = apply(&mut doc, &LANGUAGE.replace("out += \"f\";", "out += 1;")).unwrap();
+
+    assert!(text.contains("out += 1;") && !text.contains("out++"));
+}
