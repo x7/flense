@@ -645,9 +645,13 @@ impl Gen {
                 self.value(list.get(1).unwrap_or(&Expr::Str(String::new())))?;
                 self.op("GetUrl2 0");
             }
-            ("getURL" | "loadMovie" | "loadVariables", [url, rest @ ..]) => {
+            ("getURL" | "loadMovie" | "loadVariables" | "loadVariablesNum", [url, rest @ ..]) => {
                 self.value(url)?;
-                self.value(rest.first().unwrap_or(&Expr::Str(String::new())))?;
+                self.value(&match (word, rest.first()) {
+                    ("loadVariablesNum", Some(Expr::Int(n))) => Expr::Str(format!("_level{n}")),
+                    ("loadVariablesNum", Some(n)) => binary("add", Expr::Str("_level".into()), n.clone()),
+                    (_, target) => target.cloned().unwrap_or(Expr::Str(String::new())),
+                })?;
                 let method = match rest.get(1) {
                     Some(Expr::Str(s)) if s.eq_ignore_ascii_case("get") => 1,
                     Some(Expr::Str(s)) if s.eq_ignore_ascii_case("post") => 2,
@@ -655,7 +659,8 @@ impl Gen {
                 };
                 let flags = match word {
                     "loadMovie" => 64,
-                    "loadVariables" => 128,
+                    "loadVariables" => 192,
+                    "loadVariablesNum" => 128,
                     _ => 0,
                 };
                 self.op(format!("GetUrl2 {}", flags | method));

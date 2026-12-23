@@ -5,7 +5,8 @@ use std::path::Path;
 use common::{empty_class, movie};
 use flense_core::document::Document;
 use flense_core::edit::abc_bytes;
-use flense_core::script::index::Scripts;
+use flense_core::script::index::{Scripts, action_bytes};
+use flense_core::script::pcode2;
 use swf::{Compression, DoAbc2, DoAbc2Flag, FileAttributes, SwfStr, Tag};
 
 const LANGUAGE: &str = include_str!("data/Language.as");
@@ -98,4 +99,27 @@ fn adding_one_is_not_turned_into_a_count() {
     let text = apply(&mut doc, &LANGUAGE.replace("out += \"f\";", "out += 1;")).unwrap();
 
     assert!(text.contains("out += 1;") && !text.contains("out++"));
+}
+
+#[test]
+fn load_variables_keeps_its_target() {
+    let load = |target: &str, flags: u8| format!("ConstantPool \"data.txt\" {target}\nPush \"data.txt\" {target}\nGetUrl2 {flags}\nEnd\n");
+    let cases = [
+        (load("\"_root.form\"", 192), "loadVariables(\"data.txt\",\"_root.form\");\n"),
+        (load("\"_root.form\"", 194), "loadVariables(\"data.txt\",\"_root.form\",\"POST\");\n"),
+        (load("\"_level2\"", 129), "loadVariablesNum(\"data.txt\",2,\"GET\");\n"),
+        (load("\"_level\" \"n\"", 128).replace("GetUrl2", "GetVariable\nStringAdd\nGetUrl2"), "loadVariablesNum(\"data.txt\",n);\n"),
+        (load("\"_root.form\"", 64), "loadMovie(\"data.txt\",\"_root.form\");\n"),
+    ];
+    for (code, want) in cases {
+        let data = pcode2::assemble(10, &code).unwrap();
+        let mut doc = movie(&[Tag::DoAction(&data), Tag::ShowFrame]);
+        let scripts = Scripts::of(&doc);
+        let text = scripts.source(&doc, &scripts.list[0]).unwrap();
+        doc.put_source(&scripts, &scripts.list[0], &text).unwrap();
+        let back = action_bytes(&doc, &scripts.list[0].spot).unwrap();
+
+        assert_eq!(text.replace(", ", ","), want);
+        assert_eq!(pcode2::disassemble(10, &back), pcode2::disassemble(10, &data));
+    }
 }

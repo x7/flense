@@ -606,11 +606,14 @@ impl Avm1 {
             Action::GetUrl2(u) => {
                 let target = take(b);
                 let url = take(b);
+                let level = level_of(&target).filter(|_| u.is_load_vars() && !u.is_target_sprite());
                 let word = match (u.is_load_vars(), u.is_target_sprite()) {
+                    (true, _) if level.is_some() => "loadVariablesNum",
                     (true, _) => "loadVariables",
                     (_, true) => "loadMovie",
                     _ => "getURL",
                 };
+                let target = level.unwrap_or(target);
                 let mut args = vec![url, target];
                 match u.send_vars_method() {
                     SendVarsMethod::None => {}
@@ -641,6 +644,14 @@ fn double(v: f64, text: String) -> Expr {
     match v.fract() == 0.0 && v.abs() < 1e15 && !(v == 0.0 && v.is_sign_negative()) {
         true => Expr::Int(v as i64),
         false => lit(text),
+    }
+}
+
+fn level_of(target: &Expr) -> Option<Expr> {
+    match target {
+        Expr::Str(s) => s.strip_prefix("_level")?.parse::<u32>().ok().filter(|n| *s == format!("_level{n}")).map(|n| Expr::Int(n as i64)),
+        Expr::Binary("add", l, r) if **l == Expr::Str("_level".into()) => Some((**r).clone()),
+        _ => None,
     }
 }
 
