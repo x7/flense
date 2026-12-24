@@ -14,7 +14,15 @@ struct Hold {
     drains: bool,
 }
 
+#[derive(Default)]
+pub struct Casts {
+    classes: BTreeSet<String>,
+    cast: BTreeSet<String>,
+    called: BTreeSet<String>,
+}
+
 struct Gen {
+    casts: Casts,
     version: u8,
     lines: Vec<String>,
     count: usize,
@@ -133,15 +141,62 @@ fn builtin_action(f: &str) -> Option<(&'static str, usize)> {
 }
 
 const NOT_CASTS: [&str; 9] = ["Number", "String", "Boolean", "Array", "Object", "Function", "ASSetPropFlags", "ASnative", "RegExp"];
+const CLASSES: [&str; 26] = [
+    "AsBroadcaster", "Button", "Camera", "Color", "ContextMenu", "ContextMenuItem", "Date", "Error", "LoadVars", "LocalConnection", "Microphone", "MovieClip", "MovieClipLoader",
+    "NetConnection", "NetStream", "PrintJob", "SharedObject", "Sound", "TextField", "TextField.StyleSheet", "TextFormat", "TextSnapshot", "Video", "XML", "XMLNode", "XMLSocket",
+];
 
-fn is_cast(e: &Expr) -> bool {
-    let full = super::print::text(e);
-    let parts: Vec<&str> = full.split('.').collect();
-    let big = |s: &str| s.starts_with(|c: char| c.is_uppercase()) && s.contains(|c: char| c.is_lowercase());
-    let packages = parts[..parts.len() - 1].iter().all(|p| is_ident(p) && !p.starts_with('_') && !big(p) && !matches!(*p, "this" | "super"));
-    let fits = matches!(parts.len(), 1 | 3..);
+impl Casts {
+    pub fn new(classes: BTreeSet<String>, old: &mut [Stmt]) -> Casts {
+        let mut out = Casts { classes, ..Default::default() };
+        super::ast::walk_exprs(old, &mut |e| match e {
+            Expr::Cast(kind, _) => {
+                out.cast.insert(super::print::text(kind));
+            }
+            Expr::Call(f, _) => {
+                out.called.insert(super::print::text(f));
+            }
+            _ => {}
+        });
 
-    fits && packages && is_ident(parts[parts.len() - 1]) && big(parts[parts.len() - 1]) && !NOT_CASTS.contains(&parts[parts.len() - 1])
+        out
+    }
+
+    fn learn(&mut self, src: &mut Source) {
+        self.classes.extend(src.imports.iter().cloned());
+        self.classes.extend(src.classes.iter().map(|c| c.path.clone()));
+        let mut look = |e: &mut Expr| {
+            if let Expr::New(kind, _) | Expr::Binary("instanceof", _, kind) = e {
+                self.classes.insert(super::print::text(kind));
+            }
+        };
+        super::ast::walk_exprs(&mut src.body, &mut look);
+        src.events.iter_mut().for_each(|(_, b)| super::ast::walk_exprs(b, &mut look));
+        for c in &mut src.classes {
+            super::ast::walk_exprs(&mut c.setup, &mut look);
+            for m in &mut c.members {
+                match m {
+                    MemberSrc::Method { func, .. } => super::ast::walk_exprs(&mut func.body, &mut look),
+                    MemberSrc::Field { value: Some(v), .. } => v.walk(&mut look),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn has(&self, f: &Expr) -> bool {
+        let full = super::print::text(f);
+        match (self.cast.contains(&full), self.called.contains(&full)) {
+            (true, false) => return true,
+            (false, true) => return false,
+            _ => {}
+        }
+
+        let short = full.rsplit('.').next().unwrap_or_default();
+        let native = CLASSES.contains(&full.as_str()) || (full.matches('.').count() > 1 && (full.starts_with("flash.") || full.starts_with("mx.")));
+
+        !NOT_CASTS.contains(&short) && short.starts_with(char::is_uppercase) && (native || self.classes.contains(&full))
+    }
 }
 
 fn prop_index(e: &Expr) -> Option<usize> {
@@ -525,18 +580,8 @@ impl Gen {
     }
 
     fn call(&mut self, f: &Expr, list: &[Expr]) -> Result<bool> {
-        let word = match f {
-            Expr::Name(n) => n.as_str(),
-            _ if is_cast(f) && list.len() == 1 => "",
-            other => {
-                self.args(list)?;
-                self.method(other, "CallMethod")?;
-
-                return Ok(true);
-            }
-        };
         if let [x] = list
-            && is_cast(f)
+            && self.casts.has(f)
         {
             self.value(f)?;
             self.value(x)?;
@@ -545,6 +590,15 @@ impl Gen {
             return Ok(true);
         }
 
+        let word = match f {
+            Expr::Name(n) => n.as_str(),
+            other => {
+                self.args(list)?;
+                self.method(other, "CallMethod")?;
+
+                return Ok(true);
+            }
+        };
         if let Some((op, _)) = builtin_value(word).filter(|(_, n)| *n == list.len()) {
             self.each(list)?;
             self.op(op);
@@ -1183,8 +1237,13 @@ fn expand(src: &mut Source) {
 }
 
 pub fn compile(version: u8, source: &str) -> Result<Vec<u8>> {
+    compile_with(version, source, Casts::default())
+}
+
+pub fn compile_with(version: u8, source: &str, mut casts: Casts) -> Result<Vec<u8>> {
     let mut src = parse(source)?;
     expand(&mut src);
+    casts.learn(&mut src);
     let mut body = std::mem::take(&mut src.body);
     src.classes.iter().for_each(|c| body.extend(class_code(c)));
     match src.events.len() {
@@ -1198,7 +1257,7 @@ pub fn compile(version: u8, source: &str) -> Result<Vec<u8>> {
         _ => registers(&body, &[], 4),
     };
     let spare = (0..4).find(|r| !regs.contains(r)).unwrap_or(0);
-    let mut g = Gen { version, lines: Vec::new(), count: 0, holds: Vec::new(), pool: Vec::new(), regs, spare };
+    let mut g = Gen { casts, version, lines: Vec::new(), count: 0, holds: Vec::new(), pool: Vec::new(), regs, spare };
     g.body(&body)?;
     let size: usize = g.pool.iter().map(|s| s.len() + 1).sum();
     let mut text = String::new();

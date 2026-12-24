@@ -9,7 +9,7 @@ use flense_core::export::batch::{self, Plan, Progress, What};
 use flense_core::render::Stage;
 use flense_core::script::avm2::Abc;
 use flense_core::script::index::{self, Script, Scripts, Spot};
-use flense_core::script::{compile2, pcode2, pcode3};
+use flense_core::script::{pcode2, pcode3};
 use rayon::prelude::*;
 
 fn info(doc: &Document) {
@@ -112,7 +112,7 @@ fn check_script(doc: &Document, scripts: &Scripts, s: &Script, file: &str) -> Re
                 println!("ASM2\t{file}\t{}", s.path);
             }
 
-            match compile2::compile(doc.version(), &text) {
+            match doc.compile2(Some(&s.spot), &text) {
                 Err(e) => println!("COMPILE {e}\t{file}\t{}", s.path),
                 Ok(made) if casts(doc, &made) != casts(doc, &data) => println!("CAST\t{file}\t{}", s.path),
                 Ok(made) if scripts.reprint(doc, s, &made) != text => println!("DIFF\t{file}\t{}", s.path),
@@ -415,7 +415,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
-            let made = compile2::compile(doc.version(), &text)?;
+            let made = doc.compile2(Some(&s.spot), &text)?;
             print!("{}", scripts.reprint(&doc, s, &made));
         }
         "apply" => {

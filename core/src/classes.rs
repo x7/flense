@@ -12,7 +12,7 @@ use crate::script::class3::Unit;
 use crate::script::index::{Scripts, Spot};
 use crate::script::parse::{Source, parse};
 use crate::script::pcode3::intern;
-use crate::script::{compile2, patch3};
+use crate::script::patch3;
 
 fn full(pack: &str, short: &str) -> String {
     match pack.is_empty() {
@@ -248,7 +248,7 @@ impl Document {
     }
 
     fn add_class2(&mut self, path: &str, text: &str) -> Result<()> {
-        let data = compile2::compile(self.version(), text)?;
+        let data = self.compile2(None, text)?;
         let id = self.add_sprite()?;
         self.set_name(id, &format!("__Packages.{path}"))?;
         let at = self.tags.iter().rposition(|t| t.kind() == Some(TagCode::ExportAssets)).map(|i| i + 1).ok_or_else(|| anyhow!("the class could not be exported"))?;

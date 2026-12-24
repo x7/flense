@@ -9,7 +9,9 @@ use swf::{Color, SwfStr, Tag, TagCode};
 use crate::document::{Document, Kind, RawTag};
 use crate::classes::path_of;
 use crate::script::parse::parse;
-use crate::script::index::{Script, Scripts, Spot, host};
+use crate::script::avm1::Avm1;
+use crate::script::compile2::Casts;
+use crate::script::index::{Script, Scripts, Spot, action_bytes, host};
 use crate::script::print::is_ident;
 use crate::script::{compile2, pcode2, pcode3};
 use crate::uses::{Uses, placed_id};
@@ -287,9 +289,19 @@ impl Document {
             return self.put_abc(*tag, &file);
         }
 
-        let data = compile2::compile(self.version(), text)?;
+        let data = self.compile2(Some(&s.spot), text)?;
 
         self.put_actions(&s.spot, &data)
+    }
+
+    pub fn compile2(&self, spot: Option<&Spot>, text: &str) -> Result<Vec<u8>> {
+        let classes = self.names.values().filter_map(|n| n.strip_prefix("__Packages.")).map(String::from).collect();
+        let mut old = match spot {
+            Some(s) => Avm1::new(self.version()).decompile(&action_bytes(self, s)?),
+            None => Vec::new(),
+        };
+
+        compile2::compile_with(self.version(), text, Casts::new(classes, &mut old))
     }
 
     pub fn put_pcode(&mut self, scripts: &Scripts, s: &Script, method: Option<Index<Method>>, text: &str) -> Result<()> {
