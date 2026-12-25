@@ -321,10 +321,11 @@ impl Run<'_> {
             Format::Original if kind == Kind::Image => {
                 let tag = doc.char_tag(id).ok_or_else(|| anyhow!("no such character"))?;
                 let (src, data) = bitmap::original(doc, tag)?;
-                let ext = match src {
-                    Source::Jpeg => "jpg",
-                    Source::Gif => "gif",
-                    _ => "png",
+                let (ext, data) = match src {
+                    Source::Jpeg => ("jpg", data),
+                    Source::Gif => ("gif", data),
+                    Source::Png => ("png", data),
+                    Source::Lossless | Source::JpegAlpha => ("png", xfl::png(&bitmap::decode(doc, id)?)?),
                 };
 
                 self.save(&format!("{base}.{ext}"), &data)
