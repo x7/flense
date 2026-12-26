@@ -13,7 +13,7 @@ use symphonia::core::probe::Hint;
 
 use crate::document::{Document, RawTag};
 use crate::edit::encode;
-use crate::export::sound::Pcm;
+use crate::export::{sound::Pcm, svg};
 use crate::font::FontData;
 
 fn zip(data: &[u8]) -> Result<Vec<u8>> {
@@ -564,7 +564,78 @@ fn swf_matrix(t: usvg::Transform) -> Matrix {
     Matrix { a: f(t.sx), b: f(t.ky), c: f(t.kx), d: f(t.sy), tx: Twips::new(t.tx.round() as i32), ty: Twips::new(t.ty.round() as i32) }
 }
 
-fn paint(p: &usvg::Paint, o: f32, at: usvg::Transform) -> FillStyle {
+struct Pictures<'a> {
+    doc: &'a Document,
+    id: u16,
+    old: Vec<(u16, bool)>,
+    new: Vec<(u16, Vec<u8>)>,
+}
+
+impl Pictures<'_> {
+    fn of(doc: &Document, id: u16) -> Pictures<'_> {
+        let mut old = Vec::new();
+        let mut add = |s: &ShapeStyles| {
+            for f in s.fill_styles.iter().chain(s.line_styles.iter().map(|l| l.fill_style())) {
+                if let FillStyle::Bitmap { id, is_repeating, .. } = f {
+                    old.push((*id, *is_repeating));
+                }
+            }
+        };
+        if let Some(Tag::DefineShape(s)) = doc.parse_char(id) {
+            add(&s.styles);
+            for r in &s.shape {
+                if let ShapeRecord::StyleChange(c) = r {
+                    c.new_styles.iter().for_each(&mut add);
+                }
+            }
+        }
+
+        Pictures { doc, id, old, new: Vec::new() }
+    }
+
+    fn find(&mut self, data: &[u8]) -> Option<(u16, Option<bool>)> {
+        let same = |id: u16| svg::picture(self.doc, id).is_some_and(|(_, d)| d == data);
+        if let Some(i) = self.old.iter().position(|(id, _)| same(*id)) {
+            return Some((self.old[i].0, Some(self.old[i].1)));
+        }
+
+        if let Some((id, _)) = self.new.iter().find(|(_, d)| d == data) {
+            return Some((*id, None));
+        }
+
+        size_of(data).ok()?;
+        let free = |id: &u16| *id != self.id && !self.doc.chars.contains_key(id) && self.new.iter().all(|(n, _)| n != id);
+        let id = (1..u16::MAX).find(free)?;
+        self.new.push((id, data.to_vec()));
+
+        Some((id, None))
+    }
+
+    fn fill(&mut self, p: &usvg::Pattern, at: usvg::Transform, area: usvg::Rect) -> Option<FillStyle> {
+        let (pic, inner) = picture_in(p.root(), p.root().transform())?;
+        let data = match pic.kind() {
+            usvg::ImageKind::JPEG(d) | usvg::ImageKind::PNG(d) | usvg::ImageKind::GIF(d) | usvg::ImageKind::WEBP(d) => d,
+            usvg::ImageKind::SVG(_) => return None,
+        };
+        let place = inner.post_concat(p.transform());
+        let used = area.transform(place.invert()?)?;
+        let past = used.left() < -0.5 || used.top() < -0.5 || used.right() > pic.size().width() + 0.5 || used.bottom() > pic.size().height() + 0.5;
+        let (id, repeats) = self.find(data)?;
+        let rough = matches!(pic.rendering_mode(), usvg::ImageRendering::OptimizeSpeed | usvg::ImageRendering::CrispEdges | usvg::ImageRendering::Pixelated);
+
+        Some(FillStyle::Bitmap { id, matrix: swf_matrix(place.post_concat(at)), is_smoothed: !rough, is_repeating: repeats.unwrap_or(past) })
+    }
+}
+
+fn picture_in(g: &usvg::Group, at: usvg::Transform) -> Option<(&usvg::Image, usvg::Transform)> {
+    g.children().iter().find_map(|n| match n {
+        usvg::Node::Group(g) => picture_in(g, at.pre_concat(g.transform())),
+        usvg::Node::Image(i) => Some((&**i, at)),
+        _ => None,
+    })
+}
+
+fn paint(p: &usvg::Paint, o: f32, at: usvg::Transform, area: usvg::Rect, pics: &mut Pictures) -> FillStyle {
     match p {
         usvg::Paint::Color(c) => FillStyle::Color(color(*c, o)),
         usvg::Paint::LinearGradient(g) => {
@@ -585,7 +656,7 @@ fn paint(p: &usvg::Paint, o: f32, at: usvg::Transform) -> FillStyle {
                 false => FillStyle::RadialGradient(made),
             }
         }
-        usvg::Paint::Pattern(_) => FillStyle::Color(Color { r: 128, g: 128, b: 128, a: (o * 255.0) as u8 }),
+        usvg::Paint::Pattern(p) => pics.fill(p, at, area).unwrap_or(FillStyle::Color(Color { r: 128, g: 128, b: 128, a: (o * 255.0) as u8 })),
     }
 }
 
@@ -596,12 +667,12 @@ struct Layer {
     evenodd: bool,
 }
 
-fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, out: &mut Vec<Layer>) {
+fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, out: &mut Vec<Layer>) {
     let o = o * g.opacity().get();
     for n in g.children() {
         let p = match n {
             usvg::Node::Group(g) => {
-                layers(g, o, fit, out);
+                layers(g, o, fit, pics, out);
                 continue;
             }
             usvg::Node::Path(p) if p.is_visible() => p,
@@ -612,7 +683,7 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, out: &mut Vec<Layer>) {
             Some(d) => d,
             None => continue,
         };
-        let fill = p.fill().map(|f| paint(f.paint(), f.opacity().get() * o, at));
+        let fill = p.fill().map(|f| paint(f.paint(), f.opacity().get() * o, at, p.bounding_box(), pics));
         let line = p.stroke().map(|s| {
             let size = (at.sx * at.sy - at.kx * at.ky).abs().sqrt();
             let cap = match s.linecap() {
@@ -627,7 +698,7 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, out: &mut Vec<Layer>) {
             };
             let base = LineStyle::new().with_width(Twips::new((s.width().get() * size).round().max(1.0) as i32)).with_start_cap(cap).with_end_cap(cap).with_join_style(join);
 
-            match paint(s.paint(), s.opacity().get() * o, at) {
+            match paint(s.paint(), s.opacity().get() * o, at, p.stroke_bounding_box(), pics) {
                 FillStyle::Color(c) => base.with_color(c),
                 other => base.with_fill_style(other),
             }
@@ -671,16 +742,17 @@ fn trace(pen: &mut Pen, path: &usvg::tiny_skia_path::Path) {
     pen.shut();
 }
 
-pub fn svg(doc: &Document, id: u16, text: &str) -> Result<RawTag> {
+pub fn svg(doc: &Document, id: u16, text: &str) -> Result<Vec<RawTag>> {
     let bounds = match doc.parse_char(id) {
         Some(Tag::DefineShape(s)) => s.shape_bounds.clone(),
         _ => bail!("character {id} is not a shape"),
     };
 
-    svg_in(id, Some(bounds), text, doc.version())
+    svg_in(doc, id, Some(bounds), text)
 }
 
-pub fn svg_in(id: u16, bounds: Option<Rectangle<Twips>>, text: &str, version: u8) -> Result<RawTag> {
+pub fn svg_in(doc: &Document, id: u16, bounds: Option<Rectangle<Twips>>, text: &str) -> Result<Vec<RawTag>> {
+    let version = doc.version();
     let tree = usvg::Tree::from_str(text, &usvg::Options::default()).map_err(|e| anyhow!("not a readable SVG: {e}"))?;
     let size = tree.size();
     let bounds = bounds.unwrap_or_else(|| pixels(size.width().ceil() as u32, size.height().ceil() as u32));
@@ -689,7 +761,8 @@ pub fn svg_in(id: u16, bounds: Option<Rectangle<Twips>>, text: &str, version: u8
     let k = (wide / size.width()).min(tall / size.height());
     let fit = usvg::Transform::from_row(k, 0.0, 0.0, k, bounds.x_min.get() as f32 + (wide - size.width() * k) / 2.0, bounds.y_min.get() as f32 + (tall - size.height() * k) / 2.0);
     let mut list = Vec::new();
-    layers(tree.root(), 1.0, fit, &mut list);
+    let mut pics = Pictures::of(doc, id);
+    layers(tree.root(), 1.0, fit, &mut pics, &mut list);
     if list.is_empty() {
         bail!("there are no paths in that SVG");
     }
@@ -721,5 +794,8 @@ pub fn svg_in(id: u16, bounds: Option<Rectangle<Twips>>, text: &str, version: u8
     let outer = Rectangle { x_min: edges.x_min - pad, x_max: edges.x_max + pad, y_min: edges.y_min - pad, y_max: edges.y_max + pad };
     let shape = Shape { version: 4, id, shape_bounds: outer, edge_bounds: edges, flags, styles: first.unwrap_or(ShapeStyles { fill_styles: vec![], line_styles: vec![] }), shape: pen.out };
 
-    encode(&Tag::DefineShape(Box::new(shape)), version.max(8))
+    let mut out = pics.new.iter().map(|(id, data)| image(*id, data, version)).collect::<Result<Vec<_>>>()?;
+    out.push(encode(&Tag::DefineShape(Box::new(shape)), version.max(8))?);
+
+    Ok(out)
 }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use egui::{Align2, Context, Key, Sense, Stroke, Ui, vec2};
 use flense_core::document::Kind;
-use flense_core::export::batch::{self, Format, What};
+use flense_core::export::batch::{self, Format, What, ZOOMS};
 use swf::Compression;
 
 use crate::app::{Act, Cx};
@@ -161,7 +161,7 @@ impl ExportDlg {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 label(ui, "Scale", th.dim);
-                combo(ui, "zoom", &mut self.zoom, &[0.5, 1.0, 2.0, 3.0, 4.0, 8.0], |z| format!("{z}x"), 70.0);
+                combo(ui, "zoom", &mut self.zoom, &ZOOMS, |z| format!("{z}x"), 70.0);
             });
         }
 

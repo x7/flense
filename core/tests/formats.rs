@@ -9,8 +9,12 @@ use flash_lso::types::{AMFVersion, Element, Lso, Value};
 use flense_core::cookie::{self, Cookie};
 use flense_core::document::Document;
 use flense_core::export::batch::{self, Format, Plan, Progress, What};
+use flense_core::export::sound::Pcm;
+use flense_core::export::svg;
+use flense_core::geom::Bounds;
 use flense_core::render::Stage;
 use flense_core::script::index::Scripts;
+use flense_core::uses::Uses;
 use flense_core::{edit, import, memory, program, scan};
 use swf::{Compression, DefineBitsJpeg3, Fixed8, Tag};
 use zip::ZipWriter;
@@ -82,6 +86,86 @@ fn original_images_open_and_keep_their_alpha() {
     }
 
     assert_eq!(&read("image_3.jpg"), jpeg.get_ref());
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+fn export(doc: &Document, out: &Path, items: Vec<(What, Format)>) {
+    let progress = Progress::default();
+    let plan = Plan { items, only: None, scripts: None, zoom: 2.0, out: out.to_path_buf() };
+    batch::run(&Stage::new(Arc::new(doc.clone())), &Scripts::of(doc), &plan, &progress);
+    assert!(progress.problems.lock().is_empty(), "{:?}", progress.problems.lock());
+}
+
+fn checks() -> Vec<u8> {
+    let mut png = Cursor::new(Vec::new());
+    let pic = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([x as u8 * 30, y as u8 * 30, 200, if x < 4 { 255 } else { 128 }]));
+    pic.write_to(&mut png, image::ImageFormat::Png).unwrap();
+
+    png.into_inner()
+}
+
+fn drawing(doc: &Document, id: u16) -> Vec<u8> {
+    let stage = Stage::new(Arc::new(doc.clone()));
+
+    stage.render_char(id, 0, Bounds { x0: 0.0, y0: 0.0, x1: 8.0, y1: 8.0 }, 4.0).unwrap().data().to_vec()
+}
+
+#[test]
+fn folders_only_bring_back_what_changed() {
+    let mut start = movie(&[Tag::ShowFrame]);
+    start.add_bytes(&checks(), "png", "").unwrap();
+    start.add_bytes(b"one", "bin", "").unwrap();
+    let shape = start.add_bytes(b"<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><circle cx='4' cy='4' r='3' fill='red'/></svg>", "svg", "").unwrap();
+    let field = start.add_field("").unwrap();
+    let styled = match start.parse_char(field) {
+        Some(Tag::DefineEditText(t)) => edit::encode(&Tag::DefineEditText(Box::new(t.with_is_html(true).with_initial_text(Some("<b>bold</b> text".into())))), 10).unwrap(),
+        _ => panic!(),
+    };
+    start.swap_char(field, styled).unwrap();
+    start.add_bytes(&Pcm { rate: 22050, channels: 1, samples: vec![500; 64] }.wav(), "wav", "").unwrap();
+
+    for (i, shapes) in [Format::Svg, Format::Png].into_iter().enumerate() {
+        let out = std::env::temp_dir().join(format!("flense-folder-{i}-{}", std::process::id()));
+        export(&start, &out, vec![(What::Images, Format::Original), (What::Shapes, shapes), (What::Texts, Format::Plain), (What::Sounds, Format::Original), (What::Binary, Format::Bin)]);
+        std::fs::write(out.join("binary/binary_3.bin"), b"two").unwrap();
+        let mut doc = start.clone();
+        let done = edit::import_folder(&mut doc, &Scripts::of(&start), &out).unwrap();
+        assert!(done.problems.is_empty());
+        assert_eq!((done.done, doc.tags.len(), shape), (1, start.tags.len(), 4));
+        let changed: Vec<_> = doc.tags.iter().zip(&start.tags).filter(|(a, b)| a.full() != b.full()).map(|(a, _)| a.lead_id()).collect();
+        assert_eq!(changed, [Some(3)]);
+        std::fs::remove_dir_all(out).unwrap();
+    }
+}
+
+#[test]
+fn pictures_in_shapes_survive_svg_edits() {
+    let mut doc = movie(&[Tag::ShowFrame]);
+    let shape = doc.add_bytes(&checks(), "png", "").unwrap();
+    let text = svg::render(&Stage::new(Arc::new(doc.clone())), shape, 0).unwrap();
+    let before = drawing(&doc, shape);
+    let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) < 6);
+
+    let mut same = doc.clone();
+    edit::replace_with(&mut same, shape, text.as_bytes(), "svg").unwrap();
+    assert_eq!(same.chars.len(), 2);
+    assert!(Uses::of(&same).needs_of(shape).eq(&[1]) && near(&drawing(&same, shape), &before));
+
+    let mut fresh = movie(&[Tag::ShowFrame]);
+    let id = fresh.add_bytes(text.as_bytes(), "svg", "").unwrap();
+    assert_eq!(fresh.chars.len(), 2);
+    assert!(near(&drawing(&fresh, id), &before));
+
+    let out = std::env::temp_dir().join(format!("flense-both-{}", std::process::id()));
+    export(&doc, &out, vec![(What::Images, Format::Original), (What::Shapes, Format::Svg)]);
+    std::fs::write(out.join("shapes/shape_2.svg"), text.replace("</svg>", "<path fill='#ff0000' d='M0 0L2 0L2 2Z'/></svg>")).unwrap();
+    let mut other = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).write_to(&mut other, image::ImageFormat::Png).unwrap();
+    std::fs::write(out.join("images/image_1.png"), other.into_inner()).unwrap();
+    let scripts = Scripts::of(&doc);
+    let done = edit::import_folder(&mut doc, &scripts, &out).unwrap();
+    assert_eq!((done.done, doc.chars.len()), (2, 2));
+    assert_eq!(drawing(&doc, shape)[4 * (32 * 20 + 20)..][..4], [0, 255, 0, 255]);
     std::fs::remove_dir_all(out).unwrap();
 }
 

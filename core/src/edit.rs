@@ -1,13 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use rayon::prelude::*;
 use swf::avm2::types::{AbcFile, Index, Method, Multiname, Namespace};
 use swf::avm2::write::Writer;
 use swf::{Color, SwfStr, Tag, TagCode};
 
 use crate::document::{Document, Kind, RawTag};
 use crate::classes::path_of;
+use crate::export::batch;
+use crate::render::Stage;
 use crate::script::parse::parse;
 use crate::script::avm1::Avm1;
 use crate::script::compile2::Casts;
@@ -535,9 +539,14 @@ pub fn replace_with(doc: &mut Document, id: u16, data: &[u8], ext: &str) -> Resu
         Kind::Image => doc.swap_char(id, crate::import::image(id, data, doc.version())?),
         Kind::Sound => doc.swap_char(id, crate::import::sound(id, data, doc.version())?),
         Kind::Shape if ext == "svg" => {
-            let tag = crate::import::svg(doc, id, &String::from_utf8_lossy(data))?;
+            for tag in crate::import::svg(doc, id, &String::from_utf8_lossy(data))? {
+                match tag.lead_id() == Some(id) {
+                    true => doc.swap_char(id, tag)?,
+                    false => doc.insert_tag(None, doc.chars[&id].tag, tag),
+                }
+            }
 
-            doc.swap_char(id, tag)
+            Ok(())
         }
         Kind::Shape => crate::import::picture_shape(doc, id, data),
         Kind::Font => {
@@ -574,11 +583,19 @@ pub fn import_folder(doc: &mut Document, scripts: &Scripts, root: &Path) -> Resu
     let mut out = Batch { done: 0, problems: Vec::new() };
     let mut seen = HashSet::new();
     let mut live: Option<Scripts> = None;
-    for f in walk(root)? {
+    let stage = Stage::new(Arc::new(doc.clone()));
+    let found: Vec<_> = walk(root)?.into_par_iter().map(|f| {
         let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = f.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
         let id = stem.split('_').nth(1).or(stem.split('_').next()).and_then(|n| n.parse::<u16>().ok());
-        let id = id.filter(|id| doc.chars.get(id).is_some_and(|c| stem.starts_with(c.kind.label()) && replaceable(c.kind).iter().any(|e| *e == ext || *e == "*")));
+        let id = id.filter(|id| stage.doc.chars.get(id).is_some_and(|c| stem.starts_with(c.kind.label()) && replaceable(c.kind).iter().any(|e| *e == ext || *e == "*")));
+        let same = id.is_some_and(|id| std::fs::read(&f).is_ok_and(|d| batch::is_export(&stage, id, &ext, &d)));
+
+        (f, ext, id, same)
+    }).collect();
+    // Shapes go first, while the pictures they were exported with are still there to match.
+    let (shapes, rest): (Vec<_>, Vec<_>) = found.into_iter().filter(|f| !f.3).partition(|f| f.1 == "svg");
+    for (f, ext, id, _) in shapes.into_iter().chain(rest) {
         if let Some(id) = id.filter(|id| seen.insert(*id)) {
             match replace(doc, id, &f) {
                 Ok(()) => out.done += 1,

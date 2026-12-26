@@ -35,7 +35,7 @@ impl Document {
         let v = self.version();
         match ext {
             "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => return self.add_picture(id, data),
-            "svg" => self.define(import::svg_in(id, None, &String::from_utf8_lossy(data), v)?),
+            "svg" => import::svg_in(self, id, None, &String::from_utf8_lossy(data))?.into_iter().for_each(|t| self.define(t)),
             "mp3" | "wav" | "ogg" | "flac" => {
                 self.define(import::sound(id, data, v)?);
                 self.name_new(id, name)?;

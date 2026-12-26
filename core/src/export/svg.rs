@@ -4,11 +4,11 @@ use std::fmt::Write;
 use base64::Engine;
 use swf::{BlendMode, Color, FillStyle, Filter, Gradient, GradientSpread, LineCapStyle, LineJoinStyle, LineStyle};
 
-use crate::bitmap;
-use crate::document::Kind;
+use crate::bitmap::{self, Source};
+use crate::document::{Document, Kind};
 use crate::font::Fonts;
 use crate::geom::{Bounds, Mat, Tint};
-use crate::render::Stage;
+use crate::render::{Stage, bitmap_to_pixmap};
 use crate::shape::{Ink, Seg};
 use crate::timeline::Placed;
 
@@ -64,6 +64,14 @@ fn attr(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
 
+pub fn picture(doc: &Document, id: u16) -> Option<(&'static str, Vec<u8>)> {
+    match bitmap::original(doc, doc.char_tag(id)?).ok()? {
+        (Source::Jpeg, d) => Some(("jpeg", d)),
+        (Source::Gif, d) => Some(("gif", d)),
+        _ => Some(("png", bitmap_to_pixmap(&bitmap::decode(doc, id).ok()?)?.encode_png().ok()?)),
+    }
+}
+
 impl Svg<'_> {
     fn define(&mut self, key: String, body: impl FnOnce(&mut Self, &str) -> String) -> String {
         if let Some(id) = self.seen.get(&key) {
@@ -111,12 +119,7 @@ impl Svg<'_> {
         let pix = self.stage.bitmap(id)?;
         let (w, h) = (pix.width(), pix.height());
         let name = self.define(format!("image {id}"), |s, name| {
-            let found = s.stage.doc.char_tag(id).and_then(|t| bitmap::original(&s.stage.doc, t).ok());
-            let (mime, data) = match found {
-                Some((bitmap::Source::Jpeg, d)) => ("jpeg", d),
-                Some((bitmap::Source::Gif, d)) => ("gif", d),
-                _ => ("png", pix.encode_png().unwrap_or_default()),
-            };
+            let (mime, data) = picture(&s.stage.doc, id).unwrap_or_default();
 
             format!("<image id=\"{name}\" width=\"{w}\" height=\"{h}\" href=\"data:image/{mime};base64,{}\"/>\n", base64::engine::general_purpose::STANDARD.encode(data))
         });
