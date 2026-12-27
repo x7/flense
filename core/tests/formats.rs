@@ -16,7 +16,7 @@ use flense_core::render::Stage;
 use flense_core::script::index::Scripts;
 use flense_core::uses::Uses;
 use flense_core::{edit, import, memory, program, scan};
-use swf::{Compression, DefineBitsJpeg3, Fixed8, Tag};
+use swf::{Color, Compression, DefineBitsJpeg3, FillStyle, Fixed8, Tag};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -202,4 +202,33 @@ fn movies_are_found_in_memory() {
     let data = movie(&[Tag::SetBackgroundColor(swf::Color::from_rgb(0x123456, 255)), Tag::ShowFrame]).to_bytes(Compression::Zlib).unwrap();
     let list = memory::search(id).unwrap();
     assert!(list.iter().any(|f| f.data == data));
+}
+
+#[test]
+fn gradients_with_many_colors_keep_their_ends() {
+    let hues = ["#00f", "#0ff", "#0f0", "#ff0"];
+    for n in [15, 16, 17, 18, 31, 40] {
+        let last = n - 1;
+        let stops: String = (0..n).map(|i| format!("<stop offset='{}' stop-color='{}'/>", i as f32 / last as f32, if i == last { "#f00" } else { hues[i * 4 / last] })).collect();
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><linearGradient id='g'>{stops}</linearGradient><path fill='url(#g)' d='M0 0H8V8H0Z'/></svg>");
+        let mut doc = movie(&[Tag::ShowFrame]);
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap();
+        let shape = match doc.parse_char(id) {
+            Some(Tag::DefineShape(s)) => s,
+            _ => panic!(),
+        };
+        let kept = match &shape.styles.fill_styles[0] {
+            FillStyle::LinearGradient(g) => &g.records,
+            _ => panic!(),
+        };
+        assert!(kept.len() == n.min(15), "{n} colors became {}", kept.len());
+        assert_eq!((kept[0].ratio, kept[0].color), (0, Color::from_rgb(0x0000ff, 255)), "{n}");
+        assert_eq!((kept[14].ratio, kept[14].color), (255, Color::from_rgb(0xff0000, 255)), "{n}");
+
+        let row = drawing(&doc, id);
+        for (x, want) in [(2, [0, 0, 255, 255]), (12, [0, 255, 255, 255]), (20, [0, 255, 0, 255])] {
+            let got = &row[4 * (32 * 16 + x)..][..4];
+            assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 6), "{n} colors at {x}: {got:?}");
+        }
+    }
 }

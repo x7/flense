@@ -545,15 +545,31 @@ fn color(c: usvg::Color, o: f32) -> Color {
     Color { r: c.red, g: c.green, b: c.blue, a: (o * 255.0).round() as u8 }
 }
 
+fn trim(stops: &[usvg::Stop]) -> Vec<&usvg::Stop> {
+    let mut out: Vec<&usvg::Stop> = stops.iter().collect();
+    while out.len() > 15 {
+        let loss = |i: usize| {
+            let [a, b, c] = [out[i - 1], out[i], out[i + 1]].map(|s| (s.offset().get(), [s.color().red, s.color().green, s.color().blue].map(|v| v as f32 / 255.0), s.opacity().get()));
+            let wide = c.0 - a.0;
+            let t = if wide > 0.0 { (b.0 - a.0) / wide } else { 0.0 };
+            let off = |a: f32, b: f32, c: f32| (a + (c - a) * t - b).abs();
+
+            wide * ((0..3).map(|k| off(a.1[k], b.1[k], c.1[k])).sum::<f32>() + off(a.2, b.2, c.2))
+        };
+        let least = (1..out.len() - 1).min_by(|a, b| loss(*a).total_cmp(&loss(*b))).unwrap_or(1);
+        out.remove(least);
+    }
+
+    out
+}
+
 fn gradient(g: &usvg::BaseGradient, m: Matrix, o: f32) -> Gradient {
-    let stops = g.stops();
-    let step = stops.len().div_ceil(15).max(1);
     let spread = match g.spread_method() {
         usvg::SpreadMethod::Pad => GradientSpread::Pad,
         usvg::SpreadMethod::Reflect => GradientSpread::Reflect,
         usvg::SpreadMethod::Repeat => GradientSpread::Repeat,
     };
-    let records = stops.iter().step_by(step).map(|s| GradientRecord { ratio: (s.offset().get() * 255.0).round() as u8, color: color(s.color(), s.opacity().get() * o) }).collect();
+    let records = trim(g.stops()).into_iter().map(|s| GradientRecord { ratio: (s.offset().get() * 255.0).round() as u8, color: color(s.color(), s.opacity().get() * o) }).collect();
 
     Gradient { matrix: m, spread, interpolation: GradientInterpolation::Rgb, records }
 }
