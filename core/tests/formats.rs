@@ -4,6 +4,7 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use base64::Engine;
 use common::movie;
 use flash_lso::types::{AMFVersion, Element, Lso, Value};
 use flense_core::cookie::{self, Cookie};
@@ -249,4 +250,38 @@ fn outlines_and_fills_survive_svg_imports() {
 
     let count = |d: &Document| Stage::new(Arc::new(d.clone())).outlines(id, 0).len();
     assert_eq!((count(&doc), count(&again)), (5, 5));
+}
+
+#[test]
+fn pictures_placed_in_an_svg_come_in() {
+    let dots = image::RgbaImage::from_fn(4, 2, |x, y| image::Rgba([[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]][(x / 2 + y * 2) as usize]));
+    let mut png = Cursor::new(Vec::new());
+    dots.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let link = format!("href='data:image/png;base64,{}' style='image-rendering:pixelated'", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+    let (red, green, blue, yellow, none) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [0; 4]);
+    let half = [128, 0, 0, 128];
+
+    let cases = [
+        ("alone", format!("<image {link} x='2' y='2' width='4' height='4' preserveAspectRatio='none'/>"), 2, vec![(3, 3, red), (5, 3, green), (3, 5, blue), (5, 5, yellow), (1, 3, none), (7, 5, none)]),
+        ("fitted", format!("<image {link} width='8' height='8'/>"), 2, vec![(1, 3, red), (7, 5, yellow), (1, 1, none), (7, 7, none)]),
+        ("filling", format!("<image {link} x='2' y='2' width='4' height='4' preserveAspectRatio='xMidYMid slice'/>"), 2, vec![(3, 3, red), (5, 5, yellow), (1, 3, none), (7, 5, none)]),
+        ("between", format!("<path fill='#00f' d='M0 0H8V8H0Z'/><image {link} width='4' height='2'/><path fill='#ff0' d='M2 0H4V1H2Z'/>"), 2, vec![(1, 0, red), (3, 0, yellow), (3, 1, yellow), (6, 6, blue)]),
+        ("moved", format!("<g transform='translate(6 1) rotate(90)'><image {link} width='4' height='2'/></g>"), 2, vec![(5, 1, red), (5, 4, green), (4, 1, blue), (4, 4, yellow), (3, 1, none)]),
+        ("twice", format!("<image {link} width='4' height='2'/><image {link} y='4' width='4' height='2'/>"), 2, vec![(0, 0, red), (0, 4, red), (0, 3, none)]),
+        ("faded", format!("<image {link} width='4' height='2' opacity='.5'/><image {link} y='4' width='4' height='2'/>"), 3, vec![(0, 0, half), (0, 4, red)]),
+        ("cut", format!("<clipPath id='c'><path d='M1 0H3V1H1Z'/></clipPath><image {link} width='4' height='2' clip-path='url(#c)'/>"), 2, vec![(1, 0, red), (2, 0, green), (0, 0, none), (1, 1, none), (3, 0, none)]),
+        ("faded fill", format!("<pattern id='p' patternUnits='userSpaceOnUse' width='4' height='2'><image {link} width='4' height='2'/></pattern><path fill='url(#p)' fill-opacity='.5' d='M0 0H4V2H0Z'/>"), 2, vec![(0, 0, half)]),
+        ("svg", "<image width='4' height='4' x='2' href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Cpath fill='red' d='M0 0H1V2H0Z'/%3E%3C/svg%3E\"/>".into(), 1, vec![(3, 1, red), (5, 1, none), (1, 1, none)]),
+    ];
+    for (name, body, chars, dots) in cases {
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{body}</svg>");
+        let mut doc = movie(&[Tag::ShowFrame]);
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(doc.chars.len(), chars, "{name}");
+        let shot = drawing(&doc, id);
+        for (x, y, want) in dots {
+            let got = &shot[4 * (32 * (y * 4 + 2) + x * 4 + 2)..][..4];
+            assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 6), "{name} at {x}, {y}: {got:?}, not {want:?}");
+        }
+    }
 }

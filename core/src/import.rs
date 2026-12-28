@@ -627,20 +627,75 @@ impl Pictures<'_> {
         Some((id, None))
     }
 
-    fn fill(&mut self, p: &usvg::Pattern, at: usvg::Transform, area: usvg::Rect) -> Option<FillStyle> {
-        let (pic, inner) = picture_in(p.root(), p.root().transform())?;
+    fn load(&mut self, pic: &usvg::Image, o: f32) -> Option<(u16, Option<bool>)> {
         let data = match pic.kind() {
             usvg::ImageKind::JPEG(d) | usvg::ImageKind::PNG(d) | usvg::ImageKind::GIF(d) | usvg::ImageKind::WEBP(d) => d,
             usvg::ImageKind::SVG(_) => return None,
         };
+
+        match o < 1.0 {
+            true => self.find(&faded(data, o)?),
+            false => self.find(data),
+        }
+    }
+
+    fn fill(&mut self, p: &usvg::Pattern, o: f32, at: usvg::Transform, area: usvg::Rect) -> Option<FillStyle> {
+        let (pic, inner) = picture_in(p.root(), p.root().transform())?;
         let place = inner.post_concat(p.transform());
         let used = area.transform(place.invert()?)?;
         let past = used.left() < -0.5 || used.top() < -0.5 || used.right() > pic.size().width() + 0.5 || used.bottom() > pic.size().height() + 0.5;
-        let (id, repeats) = self.find(data)?;
-        let rough = matches!(pic.rendering_mode(), usvg::ImageRendering::OptimizeSpeed | usvg::ImageRendering::CrispEdges | usvg::ImageRendering::Pixelated);
+        let (id, repeats) = self.load(pic, o)?;
 
-        Some(FillStyle::Bitmap { id, matrix: swf_matrix(place.post_concat(at)), is_smoothed: !rough, is_repeating: repeats.unwrap_or(past) })
+        Some(FillStyle::Bitmap { id, matrix: swf_matrix(place.post_concat(at)), is_smoothed: smooth(pic), is_repeating: repeats.unwrap_or(past) })
     }
+
+    fn placed(&mut self, pic: &usvg::Image, crop: Option<Layer>, o: f32, fit: usvg::Transform) -> Option<Layer> {
+        let at = pic.abs_transform().post_concat(fit);
+        let (id, _) = self.load(pic, o)?;
+        let whole = || Layer { path: usvg::tiny_skia_path::PathBuilder::from_rect(pic.bounding_box()), fill: None, line: None, evenodd: false };
+        let mut out = crop.unwrap_or_else(whole);
+        out.path = out.path.transform(at)?;
+        out.fill = Some(FillStyle::Bitmap { id, matrix: swf_matrix(at), is_smoothed: smooth(pic), is_repeating: false });
+
+        Some(out)
+    }
+}
+
+fn smooth(pic: &usvg::Image) -> bool {
+    !matches!(pic.rendering_mode(), usvg::ImageRendering::OptimizeSpeed | usvg::ImageRendering::CrispEdges | usvg::ImageRendering::Pixelated)
+}
+
+fn faded(data: &[u8], o: f32) -> Option<Vec<u8>> {
+    let mut pic = image::load_from_memory(data).ok()?.into_rgba8();
+    pic.pixels_mut().for_each(|p| p[3] = (p[3] as f32 * o).round() as u8);
+    let mut out = std::io::Cursor::new(Vec::new());
+    pic.write_to(&mut out, image::ImageFormat::Png).ok()?;
+
+    Some(out.into_inner())
+}
+
+fn cropped(g: &usvg::Group) -> Option<(&usvg::Image, Layer, f32)> {
+    let clip = g.clip_path().filter(|c| c.clip_path().is_none())?;
+    let edge = match clip.root().children() {
+        [usvg::Node::Path(p)] => p,
+        _ => return None,
+    };
+    let (mut inner, mut o) = (g, 1.0);
+    let pic = loop {
+        o *= inner.opacity().get();
+        match inner.children() {
+            [usvg::Node::Group(g)] if g.clip_path().is_none() => inner = g,
+            [usvg::Node::Image(i)] => break i,
+            _ => return None,
+        }
+    };
+    let at = edge.abs_transform().post_concat(clip.transform()).post_concat(g.abs_transform()).post_concat(pic.abs_transform().invert()?);
+    let path = edge.data().clone().transform(at)?;
+    let (b, size) = (path.bounds(), pic.size());
+    let inside = b.left() > -0.5 && b.top() > -0.5 && b.right() < size.width() + 0.5 && b.bottom() < size.height() + 0.5;
+    let evenodd = edge.fill().is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd);
+
+    inside.then_some((pic, Layer { path, fill: None, line: None, evenodd }, o))
 }
 
 fn picture_in(g: &usvg::Group, at: usvg::Transform) -> Option<(&usvg::Image, usvg::Transform)> {
@@ -672,7 +727,7 @@ fn paint(p: &usvg::Paint, o: f32, at: usvg::Transform, area: usvg::Rect, pics: &
                 false => FillStyle::RadialGradient(made),
             }
         }
-        usvg::Paint::Pattern(p) => pics.fill(p, at, area).unwrap_or(FillStyle::Color(Color { r: 128, g: 128, b: 128, a: (o * 255.0) as u8 })),
+        usvg::Paint::Pattern(p) => pics.fill(p, o, at, area).unwrap_or(FillStyle::Color(Color { r: 128, g: 128, b: 128, a: (o * 255.0) as u8 })),
     }
 }
 
@@ -688,7 +743,17 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, ou
     for n in g.children() {
         let p = match n {
             usvg::Node::Group(g) => {
-                layers(g, o, fit, pics, out);
+                match cropped(g) {
+                    Some((pic, crop, fade)) if pic.is_visible() && !matches!(pic.kind(), usvg::ImageKind::SVG(_)) => out.extend(pics.placed(pic, Some(crop), o * fade, fit)),
+                    _ => layers(g, o, fit, pics, out),
+                }
+                continue;
+            }
+            usvg::Node::Image(i) if i.is_visible() => {
+                match i.kind() {
+                    usvg::ImageKind::SVG(t) => layers(t.root(), o, i.abs_transform().post_concat(fit), pics, out),
+                    _ => out.extend(pics.placed(i, None, o, fit)),
+                }
                 continue;
             }
             usvg::Node::Path(p) if p.is_visible() => p,
