@@ -788,17 +788,14 @@ pub fn svg_in(doc: &Document, id: u16, bounds: Option<Rectangle<Twips>>, text: &
     let mut first = None;
     for l in &list {
         let styles = ShapeStyles { fill_styles: l.fill.iter().cloned().collect(), line_styles: l.line.iter().cloned().collect() };
-        let new_styles = match first {
-            None => {
-                first = Some(styles);
+        match first {
+            None => first = Some(styles),
+            Some(_) => pen.out.push(ShapeRecord::StyleChange(Box::new(StyleChangeData { move_to: None, fill_style_0: None, fill_style_1: None, line_style: None, new_styles: Some(styles) }))),
+        }
 
-                None
-            }
-            Some(_) => Some(styles),
-        };
         pen.lines = l.fill.is_none();
         pen.start = pen.at;
-        pen.change = Some(StyleChangeData { move_to: None, fill_style_0: None, fill_style_1: Some(l.fill.is_some() as u32), line_style: Some(l.line.is_some() as u32), new_styles });
+        pen.change = Some(StyleChangeData { move_to: None, fill_style_0: None, fill_style_1: Some(l.fill.is_some() as u32), line_style: Some(l.line.is_some() as u32), new_styles: None });
         trace(&mut pen, &l.path);
     }
 

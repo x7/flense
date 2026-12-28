@@ -232,3 +232,21 @@ fn gradients_with_many_colors_keep_their_ends() {
         }
     }
 }
+
+#[test]
+fn outlines_and_fills_survive_svg_imports() {
+    let body = "<path fill='#0f0' d='M0 0H8V8H0Z'/><path fill='#f00' stroke='#00f' stroke-width='1' d='M1 1H4V4H1Z'/><path fill='none' stroke='#fff' stroke-width='1' d='M5 1H7V4H5Z'/><path fill='#ff0' d='M1 5H7V7H1Z'/>";
+    let mut doc = movie(&[Tag::ShowFrame]);
+    let id = doc.add_bytes(format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{body}</svg>").as_bytes(), "svg", "").unwrap();
+    let mut again = doc.clone();
+    let text = svg::render(&Stage::new(Arc::new(doc.clone())), id, 0).unwrap();
+    edit::replace_with(&mut again, id, text.as_bytes(), "svg").unwrap();
+
+    let shot = drawing(&doc, id);
+    for (x, y, want) in [(0, 10, [0, 255, 0, 255]), (4, 10, [0, 0, 255, 255]), (10, 10, [255, 0, 0, 255]), (20, 10, [255; 4]), (24, 10, [0, 255, 0, 255]), (16, 24, [255, 255, 0, 255])] {
+        assert_eq!(shot[4 * (32 * y + x)..][..4], want, "{x}, {y}");
+    }
+
+    let count = |d: &Document| Stage::new(Arc::new(d.clone())).outlines(id, 0).len();
+    assert_eq!((count(&doc), count(&again)), (5, 5));
+}
