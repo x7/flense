@@ -1,6 +1,7 @@
 pub mod add;
 pub mod bitmap;
 pub mod classes;
+pub mod clip;
 pub mod cookie;
 pub mod document;
 pub mod edit;

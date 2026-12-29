@@ -10,7 +10,9 @@ use swf::{
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::probe::Hint;
+use usvg::tiny_skia_path::{LineCap, LineJoin, Path, PathBuilder, Stroke};
 
+use crate::clip::{Area, Fit, Region, combine};
 use crate::document::{Document, RawTag};
 use crate::edit::encode;
 use crate::export::{sound::Pcm, svg};
@@ -177,10 +179,10 @@ pub fn sound(id: u16, data: &[u8], version: u8) -> Result<RawTag> {
     encode(&Tag::DefineSound(Sound { id, format, num_samples, data: &body }), version)
 }
 
-struct Pen {
+pub struct Pen {
     at: (i32, i32),
     start: (i32, i32),
-    out: Vec<ShapeRecord>,
+    pub out: Vec<ShapeRecord>,
     k: f64,
     flip: f64,
     low: (i32, i32),
@@ -190,7 +192,7 @@ struct Pen {
 }
 
 impl Pen {
-    fn new(k: f64, flip: f64, lines: bool) -> Pen {
+    pub fn new(k: f64, flip: f64, lines: bool) -> Pen {
         Pen { at: (0, 0), start: (0, 0), out: Vec::new(), k, flip, low: (i32::MAX, i32::MAX), high: (i32::MIN, i32::MIN), change: None, lines }
     }
 
@@ -649,15 +651,22 @@ impl Pictures<'_> {
         Some(FillStyle::Bitmap { id, matrix: swf_matrix(place.post_concat(at)), is_smoothed: smooth(pic), is_repeating: repeats.unwrap_or(past) })
     }
 
-    fn placed(&mut self, pic: &usvg::Image, crop: Option<Layer>, o: f32, fit: usvg::Transform) -> Option<Layer> {
+    fn placed(&mut self, pic: &usvg::Image, o: f32, fit: usvg::Transform) -> Option<Layer> {
         let at = pic.abs_transform().post_concat(fit);
         let (id, _) = self.load(pic, o)?;
-        let whole = || Layer { path: usvg::tiny_skia_path::PathBuilder::from_rect(pic.bounding_box()), fill: None, line: None, evenodd: false };
-        let mut out = crop.unwrap_or_else(whole);
-        out.path = out.path.transform(at)?;
-        out.fill = Some(FillStyle::Bitmap { id, matrix: swf_matrix(at), is_smoothed: smooth(pic), is_repeating: false });
+        let path = PathBuilder::from_rect(pic.bounding_box()).transform(at)?;
+        let fill = FillStyle::Bitmap { id, matrix: swf_matrix(at), is_smoothed: smooth(pic), is_repeating: false };
 
-        Some(out)
+        Some(Layer { path, fill: Some(fill), line: None, evenodd: false })
+    }
+
+    fn dim(&mut self, id: u16, o: f32) -> Option<u16> {
+        let data = match self.new.iter().find(|(n, _)| *n == id) {
+            Some((_, d)) => d.clone(),
+            None => svg::picture(self.doc, id)?.1,
+        };
+
+        self.find(&faded(&data, o)?).map(|(id, _)| id)
     }
 }
 
@@ -672,30 +681,6 @@ fn faded(data: &[u8], o: f32) -> Option<Vec<u8>> {
     pic.write_to(&mut out, image::ImageFormat::Png).ok()?;
 
     Some(out.into_inner())
-}
-
-fn cropped(g: &usvg::Group) -> Option<(&usvg::Image, Layer, f32)> {
-    let clip = g.clip_path().filter(|c| c.clip_path().is_none())?;
-    let edge = match clip.root().children() {
-        [usvg::Node::Path(p)] => p,
-        _ => return None,
-    };
-    let (mut inner, mut o) = (g, 1.0);
-    let pic = loop {
-        o *= inner.opacity().get();
-        match inner.children() {
-            [usvg::Node::Group(g)] if g.clip_path().is_none() => inner = g,
-            [usvg::Node::Image(i)] => break i,
-            _ => return None,
-        }
-    };
-    let at = edge.abs_transform().post_concat(clip.transform()).post_concat(g.abs_transform()).post_concat(pic.abs_transform().invert()?);
-    let path = edge.data().clone().transform(at)?;
-    let (b, size) = (path.bounds(), pic.size());
-    let inside = b.left() > -0.5 && b.top() > -0.5 && b.right() < size.width() + 0.5 && b.bottom() < size.height() + 0.5;
-    let evenodd = edge.fill().is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd);
-
-    inside.then_some((pic, Layer { path, fill: None, line: None, evenodd }, o))
 }
 
 fn picture_in(g: &usvg::Group, at: usvg::Transform) -> Option<(&usvg::Image, usvg::Transform)> {
@@ -731,28 +716,213 @@ fn paint(p: &usvg::Paint, o: f32, at: usvg::Transform, area: usvg::Rect, pics: &
     }
 }
 
+#[derive(Clone)]
 struct Layer {
-    path: usvg::tiny_skia_path::Path,
+    path: Path,
     fill: Option<FillStyle>,
     line: Option<LineStyle>,
     evenodd: bool,
 }
 
+fn outline(path: &Path, line: &LineStyle) -> Option<Path> {
+    let (join, limit) = match line.join_style() {
+        LineJoinStyle::Round => (LineJoin::Round, 4.0),
+        LineJoinStyle::Bevel => (LineJoin::Bevel, 4.0),
+        LineJoinStyle::Miter(n) => (LineJoin::Miter, n.to_f32()),
+    };
+    let cap = match line.start_cap() {
+        LineCapStyle::None => LineCap::Butt,
+        LineCapStyle::Round => LineCap::Round,
+        LineCapStyle::Square => LineCap::Square,
+    };
+
+    path.stroke(&Stroke { width: line.width().get() as f32, miter_limit: limit, line_cap: cap, line_join: join, dash: None }, 1.0)
+}
+
+fn inked(l: &Layer) -> Vec<(Area, FillStyle)> {
+    let fill = l.fill.as_ref().map(|f| (Area { path: l.path.clone(), evenodd: l.evenodd }, f.clone()));
+    let line = l.line.as_ref().and_then(|s| Some((Area { path: outline(&l.path, s)?, evenodd: false }, s.fill_style().clone())));
+
+    fill.into_iter().chain(line).collect()
+}
+
+fn within(l: Layer, r: &Region) -> Vec<Layer> {
+    let parts = inked(&l);
+    let Some((widest, _)) = parts.last() else { return Vec::new() };
+    match r.fit(&widest.path) {
+        Fit::Inside => vec![l],
+        Fit::Outside => Vec::new(),
+        Fit::Across => parts.iter().filter_map(|(a, f)| {
+            let a = match r.fit(&a.path) {
+                Fit::Inside => a.clone(),
+                Fit::Outside => return None,
+                Fit::Across => combine(&[a, &r.area], |i| i[0] && i[1])?,
+            };
+
+            Some(Layer { path: a.path, fill: Some(f.clone()), line: None, evenodd: a.evenodd })
+        }).collect(),
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Light {
+    fade: Option<FillStyle>,
+    at: Vec<f32>,
+}
+
+fn records(f: &mut FillStyle) -> Option<&mut Vec<GradientRecord>> {
+    match f {
+        FillStyle::LinearGradient(g) | FillStyle::RadialGradient(g) | FillStyle::FocalGradient { gradient: g, .. } => Some(&mut g.records),
+        _ => None,
+    }
+}
+
+impl Light {
+    fn over(&self, fill: &FillStyle, alpha: bool) -> Light {
+        let see = |c: Color| match alpha {
+            true => (c.a as f32 / 255.0, 1.0),
+            false => (c.a as f32 / 255.0, (0.2125 * c.r as f32 + 0.7154 * c.g as f32 + 0.0721 * c.b as f32) / 255.0),
+        };
+        let mix = |under: f32, (a, light): (f32, f32)| under * (1.0 - a) + a * light;
+        let mut fade = fill.clone();
+        if let Some(list) = records(&mut fade) {
+            let under = if self.fade.is_none() { self.at[0] } else { 0.0 };
+            let at = list.iter().map(|r| mix(under, see(r.color))).collect();
+
+            return Light { fade: Some(fade), at };
+        }
+
+        let top = match fill {
+            FillStyle::Color(c) => see(*c),
+            _ => (1.0, 1.0),
+        };
+        match top.0 >= 1.0 {
+            true => Light { fade: None, at: vec![top.1] },
+            false => Light { fade: self.fade.clone(), at: self.at.iter().map(|v| mix(*v, top)).collect() },
+        }
+    }
+
+    fn on(&self, fill: FillStyle, pics: &mut Pictures) -> FillStyle {
+        let by = |c: Color, v: f32| Color { a: (c.a as f32 * v).round() as u8, ..c };
+        if let (FillStyle::Color(c), Some(fade)) = (&fill, &self.fade) {
+            let mut out = fade.clone();
+            records(&mut out).into_iter().flatten().zip(&self.at).for_each(|(r, v)| r.color = by(*c, *v));
+
+            return out;
+        }
+
+        let v = self.at.iter().sum::<f32>() / self.at.len() as f32;
+        let mut out = fill;
+        match &mut out {
+            _ if v > 0.998 => {}
+            FillStyle::Color(c) => *c = by(*c, v),
+            FillStyle::Bitmap { id, .. } => *id = pics.dim(*id, v).unwrap_or(*id),
+            other => records(other).into_iter().flatten().for_each(|r| r.color = by(r.color, v)),
+        }
+
+        out
+    }
+}
+
+fn whitens(g: &usvg::Group) -> bool {
+    use usvg::filter::{ColorMatrixKind, Kind};
+    let white = |m: &[f32]| m[..15].chunks(5).all(|r| r[..4].iter().all(|v| *v == 0.0) && r[4] >= 1.0) && m[15..] == [0.0, 0.0, 0.0, 1.0, 0.0];
+
+    g.filters().iter().any(|f| match f.primitives() {
+        [p] => matches!(p.kind(), Kind::ColorMatrix(c) if matches!(c.kind(), ColorMatrixKind::Matrix(m) if white(m))),
+        _ => false,
+    })
+}
+
+fn lights(m: &usvg::Mask, at: usvg::Transform, pics: &mut Pictures) -> Vec<(Region, Light)> {
+    let mut list = Vec::new();
+    layers(m.root(), 1.0, at, pics, &mut list);
+    let alpha = m.kind() == usvg::MaskType::Alpha || matches!(m.root().children(), [usvg::Node::Group(g)] if whitens(g));
+    let dark = Light { fade: None, at: vec![0.0] };
+    let mut spots: Vec<(Area, Light)> = Vec::new();
+    for (area, fill) in list.iter().flat_map(inked) {
+        let mut next: Vec<(Area, Light)> = Vec::new();
+        let mut add = |a: Option<Area>, l: Light| {
+            let Some(a) = a.filter(|_| l.at.iter().any(|v| *v > 0.002)) else { return };
+            match next.iter_mut().find(|n| n.1 == l) {
+                Some(n) => n.0 = combine(&[&n.0, &a], |i| i[0] || i[1]).unwrap_or(a),
+                None => next.push((a, l)),
+            }
+        };
+        let mut rest = Some(area.clone());
+        for (a, l) in &spots {
+            add(combine(&[a, &area], |i| i[0] && !i[1]), l.clone());
+            add(combine(&[a, &area], |i| i[0] && i[1]), l.over(&fill, alpha));
+            rest = rest.and_then(|r| combine(&[&r, a], |i| i[0] && !i[1]));
+        }
+        add(rest, dark.over(&fill, alpha));
+        spots = next;
+    }
+
+    let Some(path) = PathBuilder::from_rect(m.rect().to_rect()).transform(at) else { return Vec::new() };
+    let frame = Region::new(Area { path, evenodd: false });
+
+    spots.into_iter().filter_map(|(a, l)| {
+        let a = match frame.fit(&a.path) {
+            Fit::Inside => a,
+            Fit::Outside => return None,
+            Fit::Across => combine(&[&a, &frame.area], |i| i[0] && i[1])?,
+        };
+
+        Some((Region::new(a), l))
+    }).collect()
+}
+
+fn limited(g: &usvg::Group, mut list: Vec<Layer>, fit: usvg::Transform, pics: &mut Pictures) -> Vec<Layer> {
+    let at = g.abs_transform().post_concat(fit);
+    let mut spare = Pictures { doc: pics.doc, id: pics.id, old: Vec::new(), new: Vec::new() };
+    let (mut clip, mut mask) = (g.clip_path(), g.mask());
+    while let Some(c) = clip {
+        let mut shapes = Vec::new();
+        layers(c.root(), 1.0, c.transform().post_concat(at), &mut spare, &mut shapes);
+        let areas: Vec<Area> = shapes.into_iter().map(|l| Area { path: l.path, evenodd: l.evenodd }).collect();
+        let whole = combine(&areas.iter().collect::<Vec<_>>(), |i| i.contains(&true)).map(Region::new);
+        list = whole.map_or(Vec::new(), |r| list.into_iter().flat_map(|l| within(l, &r)).collect());
+        clip = c.clip_path();
+    }
+
+    while let Some(m) = mask {
+        let spots = lights(m, at, &mut spare);
+        let mut next = Vec::new();
+        for l in &list {
+            for (r, light) in &spots {
+                next.extend(within(l.clone(), r).into_iter().map(|mut l| {
+                    l.fill = l.fill.map(|f| light.on(f, pics));
+                    l.line = l.line.map(|s| {
+                        let f = light.on(s.fill_style().clone(), pics);
+
+                        s.with_fill_style(f)
+                    });
+
+                    l
+                }));
+            }
+        }
+        list = next;
+        mask = m.mask();
+    }
+
+    list
+}
+
 fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, out: &mut Vec<Layer>) {
     let o = o * g.opacity().get();
+    let from = out.len();
     for n in g.children() {
         let p = match n {
             usvg::Node::Group(g) => {
-                match cropped(g) {
-                    Some((pic, crop, fade)) if pic.is_visible() && !matches!(pic.kind(), usvg::ImageKind::SVG(_)) => out.extend(pics.placed(pic, Some(crop), o * fade, fit)),
-                    _ => layers(g, o, fit, pics, out),
-                }
+                layers(g, o, fit, pics, out);
                 continue;
             }
             usvg::Node::Image(i) if i.is_visible() => {
                 match i.kind() {
                     usvg::ImageKind::SVG(t) => layers(t.root(), o, i.abs_transform().post_concat(fit), pics, out),
-                    _ => out.extend(pics.placed(i, None, o, fit)),
+                    _ => out.extend(pics.placed(i, o, fit)),
                 }
                 continue;
             }
@@ -787,9 +957,14 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, ou
         let evenodd = p.fill().is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd);
         out.push(Layer { path, fill, line, evenodd });
     }
+
+    if g.clip_path().is_some() || g.mask().is_some() {
+        let list = out.split_off(from);
+        out.extend(limited(g, list, fit, pics));
+    }
 }
 
-fn trace(pen: &mut Pen, path: &usvg::tiny_skia_path::Path) {
+pub fn trace(pen: &mut Pen, path: &Path) {
     use usvg::tiny_skia_path::PathSegment;
     let mut last = (0.0, 0.0);
     let mut first = (0.0, 0.0);
@@ -872,7 +1047,8 @@ pub fn svg_in(doc: &Document, id: u16, bounds: Option<Rectangle<Twips>>, text: &
     let outer = Rectangle { x_min: edges.x_min - pad, x_max: edges.x_max + pad, y_min: edges.y_min - pad, y_max: edges.y_max + pad };
     let shape = Shape { version: 4, id, shape_bounds: outer, edge_bounds: edges, flags, styles: first.unwrap_or(ShapeStyles { fill_styles: vec![], line_styles: vec![] }), shape: pen.out };
 
-    let mut out = pics.new.iter().map(|(id, data)| image(*id, data, version)).collect::<Result<Vec<_>>>()?;
+    let used = |id: u16| list.iter().flat_map(|l| l.fill.iter().chain(l.line.iter().map(|s| s.fill_style()))).any(|f| matches!(f, FillStyle::Bitmap { id: n, .. } if *n == id));
+    let mut out = pics.new.iter().filter(|(id, _)| used(*id)).map(|(id, data)| image(*id, data, version)).collect::<Result<Vec<_>>>()?;
     out.push(encode(&Tag::DefineShape(Box::new(shape)), version.max(8))?);
 
     Ok(out)

@@ -17,7 +17,7 @@ use flense_core::render::Stage;
 use flense_core::script::index::Scripts;
 use flense_core::uses::Uses;
 use flense_core::{edit, import, memory, program, scan};
-use swf::{Color, Compression, DefineBitsJpeg3, FillStyle, Fixed8, Tag};
+use swf::{Color, Compression, DefineBitsJpeg3, FillStyle, Fixed8, ShapeRecord, Tag};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -284,4 +284,73 @@ fn pictures_placed_in_an_svg_come_in() {
             assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 6), "{name} at {x}, {y}: {got:?}, not {want:?}");
         }
     }
+}
+
+#[test]
+fn clipped_and_masked_parts_of_an_svg_stay_hidden() {
+    let dots = image::RgbaImage::from_fn(4, 2, |x, y| image::Rgba([[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]][(x / 2 + y * 2) as usize]));
+    let mut png = Cursor::new(Vec::new());
+    dots.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let link = format!("href='data:image/png;base64,{}' style='image-rendering:pixelated'", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+    let (red, blue, yellow, none) = ([255, 0, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [0; 4]);
+    let half = [128, 0, 0, 128];
+    let all = "<path fill='red' d='M0 0H8V8H0Z'/>";
+    let left = "<clipPath id='c'><path d='M0 0H4V8H0Z'/></clipPath>";
+
+    let cases = [
+        ("clip", format!("{left}<g clip-path='url(#c)'>{all}</g>"), vec![(1, 1, red), (3, 7, red), (4, 1, none), (7, 7, none)]),
+        ("outline", format!("{left}<path clip-path='url(#c)' fill='red' stroke='#00f' stroke-width='2' d='M2 2H6V6H2Z'/>"), vec![(1, 3, blue), (3, 1, blue), (3, 3, red), (4, 1, none), (6, 3, none), (0, 0, none)]),
+        ("line", format!("{left}<path clip-path='url(#c)' stroke='#00f' stroke-width='2' d='M0 4H8'/>"), vec![(1, 3, blue), (3, 4, blue), (4, 4, none), (1, 1, none)]),
+        ("two holes", format!("<clipPath id='c'><path d='M0 0H3V3H0Z'/><path d='M2 2H8V8H2Z'/></clipPath><g clip-path='url(#c)'>{all}</g>"), vec![(1, 1, red), (2, 2, red), (7, 7, red), (4, 1, none), (1, 4, none)]),
+        ("ring", format!("<clipPath id='c'><path clip-rule='evenodd' d='M0 0H8V8H0ZM2 2H6V6H2Z'/></clipPath><g clip-path='url(#c)'>{all}</g>"), vec![(1, 1, red), (7, 4, red), (3, 3, none), (5, 5, none)]),
+        ("nested", format!("{left}<clipPath id='d'><path d='M0 0H8V4H0Z'/></clipPath><g clip-path='url(#c)'><g clip-path='url(#d)'>{all}</g><path fill='#00f' d='M2 6H8V8H2Z'/></g>"), vec![(1, 1, red), (5, 1, none), (1, 5, none), (3, 7, blue), (5, 7, none)]),
+        ("clipped clip", format!("{left}<clipPath id='d' clip-path='url(#c)'><path d='M0 0H8V4H0Z'/></clipPath><g clip-path='url(#d)'>{all}</g>"), vec![(1, 1, red), (5, 1, none), (1, 5, none)]),
+        ("moved", format!("{left}<g transform='translate(8 0) rotate(90)' clip-path='url(#c)'>{all}</g>"), vec![(1, 1, red), (7, 3, red), (1, 4, none), (7, 7, none)]),
+        ("own box", format!("<clipPath id='c' clipPathUnits='objectBoundingBox'><path d='M0 0H.5V1H0Z'/></clipPath><path clip-path='url(#c)' fill='red' d='M2 2H6V6H2Z'/>"), vec![(2, 3, red), (4, 3, none), (0, 3, none)]),
+        ("picture", format!("<clipPath id='c'><path d='M2 0H8V8H2Z'/></clipPath><image {link} width='4' height='2' clip-path='url(#c)'/>"), vec![(1, 0, none), (2, 1, yellow), (5, 1, none)]),
+        ("nothing left", format!("<clipPath id='c'><path d='M20 20H24V24Z'/></clipPath><g clip-path='url(#c)'>{all}</g><path fill='#00f' d='M0 0H2V2H0Z'/>"), vec![(1, 1, blue), (4, 4, none)]),
+        ("mask", format!("<mask id='m'><path fill='#fff' d='M0 0H4V8H0Z'/></mask><g mask='url(#m)'>{all}</g>"), vec![(1, 1, red), (5, 1, none)]),
+        ("mask with a hole", format!("<mask id='m'><path fill='#fff' d='M0 0H8V8H0Z'/><path d='M2 2H6V6H2Z'/></mask><g mask='url(#m)'>{all}</g>"), vec![(1, 1, red), (7, 7, red), (3, 3, none), (5, 5, none)]),
+        ("alpha mask", format!("<mask id='m' style='mask-type:alpha'><path d='M0 0H4V8H0Z'/><path fill-opacity='.5' d='M4 0H6V8H4Z'/></mask><g mask='url(#m)'>{all}</g>"), vec![(1, 1, red), (5, 1, half), (7, 1, none)]),
+        ("mask box", format!("<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='8' height='4'><path fill='#fff' d='M0 0H8V8H0Z'/></mask><g mask='url(#m)'>{all}</g>"), vec![(1, 1, red), (1, 5, none)]),
+        ("fading mask", format!("<linearGradient id='g'><stop stop-color='#fff'/><stop offset='1'/></linearGradient><mask id='m'><path fill='url(#g)' d='M0 0H8V8H0Z'/></mask><g mask='url(#m)'>{all}</g>"), vec![(0, 1, [239, 0, 0, 239]), (4, 1, [112, 0, 0, 112]), (7, 1, [16, 0, 0, 16])]),
+        ("whitened mask", format!("<filter id='w'><feColorMatrix type='matrix' values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0'/></filter><mask id='m'><g filter='url(#w)'><path fill='#00f' d='M0 0H4V8H0Z'/></g></mask><g mask='url(#m)'>{all}</g>"), vec![(1, 1, red), (5, 1, none)]),
+        ("faded picture", format!("<mask id='m'><path fill='#fff' fill-opacity='.5' d='M0 0H8V8H0Z'/></mask><image {link} width='4' height='2' mask='url(#m)'/>"), vec![(0, 0, half), (5, 1, none)]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, body, dots) in cases {
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{body}</svg>");
+        let mut doc = movie(&[Tag::ShowFrame]);
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(doc.chars.len(), 1 + name.ends_with("picture") as usize, "{name}");
+        let shot = drawing(&doc, id);
+        for (x, y, want) in dots {
+            let got = &shot[4 * (32 * (y * 4 + 2) + x * 4 + 2)..][..4];
+            if got.iter().zip(want).any(|(a, b)| a.abs_diff(b) > 5) {
+                wrong.push(format!("{name} at {x}, {y}: {got:?}, not {want:?}"));
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn clipped_curves_stay_curves() {
+    let text = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><clipPath id='c'><circle cx='3' cy='4' r='3'/></clipPath><circle cx='5' cy='4' r='3' fill='red' clip-path='url(#c)'/></svg>";
+    let mut doc = movie(&[Tag::ShowFrame]);
+    let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap();
+    let shape = match doc.parse_char(id) {
+        Some(Tag::DefineShape(s)) => s,
+        _ => panic!(),
+    };
+    let curved = shape.shape.iter().filter(|r| matches!(r, ShapeRecord::CurvedEdge { .. })).count();
+    assert!(curved > 1 && curved + 3 >= shape.shape.len() && shape.shape.len() < 24, "{curved} of {}", shape.shape.len());
+
+    let (b, shot) = (&shape.edge_bounds, drawing(&doc, id));
+    let near = |got: swf::Twips, want: f64| (got.to_pixels() - want).abs() < 0.11;
+    assert!(near(b.x_min, 2.0) && near(b.x_max, 6.0) && near(b.y_min, 4.0 - 8f64.sqrt()) && near(b.y_max, 4.0 + 8f64.sqrt()), "{b:?}");
+    let area = shot.chunks(4).map(|p| p[3] as f64 / 255.0 / 16.0).sum::<f64>();
+    let want = 18.0 * (1f64 / 3.0).acos() - 2.0 * 8f64.sqrt();
+    assert!((area - want).abs() < 0.5, "{area}, not {want}");
 }
