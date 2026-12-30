@@ -189,11 +189,16 @@ pub struct Pen {
     high: (i32, i32),
     change: Option<StyleChangeData>,
     lines: bool,
+    inked: bool,
+}
+
+fn restyle(line: u32) -> StyleChangeData {
+    StyleChangeData { move_to: None, fill_style_0: None, fill_style_1: None, line_style: Some(line), new_styles: None }
 }
 
 impl Pen {
     pub fn new(k: f64, flip: f64, lines: bool) -> Pen {
-        Pen { at: (0, 0), start: (0, 0), out: Vec::new(), k, flip, low: (i32::MAX, i32::MAX), high: (i32::MIN, i32::MIN), change: None, lines }
+        Pen { at: (0, 0), start: (0, 0), out: Vec::new(), k, flip, low: (i32::MAX, i32::MAX), high: (i32::MIN, i32::MIN), change: None, lines, inked: false }
     }
 
     fn pt(&mut self, x: f64, y: f64) -> (i32, i32) {
@@ -270,9 +275,16 @@ impl Pen {
     }
 
     fn shut(&mut self) {
-        if !self.lines {
-            self.line_to(self.start);
+        if self.lines || self.at == self.start {
+            return;
         }
+
+        if self.inked {
+            self.out.push(ShapeRecord::StyleChange(Box::new(restyle(0))));
+            self.change = Some(restyle(1));
+        }
+
+        self.line_to(self.start);
     }
 
     fn bounds(&self) -> Rectangle<Twips> {
@@ -1034,8 +1046,9 @@ pub fn svg_in(doc: &Document, id: u16, bounds: Option<Rectangle<Twips>>, text: &
         }
 
         pen.lines = l.fill.is_none();
+        pen.inked = l.line.is_some();
         pen.start = pen.at;
-        pen.change = Some(StyleChangeData { move_to: None, fill_style_0: None, fill_style_1: Some(l.fill.is_some() as u32), line_style: Some(l.line.is_some() as u32), new_styles: None });
+        pen.change = Some(StyleChangeData { fill_style_1: Some(l.fill.is_some() as u32), ..restyle(l.line.is_some() as u32) });
         trace(&mut pen, &l.path);
     }
 

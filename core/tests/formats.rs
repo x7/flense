@@ -354,3 +354,39 @@ fn clipped_curves_stay_curves() {
     let want = 18.0 * (1f64 / 3.0).acos() - 2.0 * 8f64.sqrt();
     assert!((area - want).abs() < 0.5, "{area}, not {want}");
 }
+
+#[test]
+fn open_outlines_stay_open_on_filled_svg_shapes() {
+    let (red, blue, none) = ([255, 0, 0, 255], [0, 0, 255, 255], [0; 4]);
+    let ink = "fill='red' stroke='#00f' stroke-width='2'";
+    let cases = [
+        ("open", format!("<path {ink} d='M1 1H7V7H1'/>"), vec![(4, 0, blue), (7, 4, blue), (4, 7, blue), (0, 4, none), (1, 4, red)]),
+        ("polyline", format!("<polyline {ink} points='1,1 7,1 7,7 1,7'/>"), vec![(4, 0, blue), (4, 7, blue), (0, 4, none), (1, 4, red)]),
+        ("curve", format!("<path {ink} d='M1 1C9 1 9 7 1 7'/>"), vec![(6, 4, blue), (0, 4, none), (1, 4, red)]),
+        ("closed", format!("<path {ink} d='M1 1H7V7H1Z'/>"), vec![(4, 0, blue), (7, 4, blue), (0, 4, blue), (3, 3, red)]),
+        ("open then closed", format!("<path {ink} stroke-width='1' d='M.5 .5H7.5V3.5H.5M.5 4.5H7.5V7.5H.5Z'/>"), vec![(4, 0, blue), (0, 1, red), (0, 2, red), (4, 4, blue), (0, 6, blue), (4, 6, red)]),
+        ("closed then open", format!("<path {ink} stroke-width='1' d='M.5 .5H7.5V3.5H.5ZM.5 4.5H7.5V7.5H.5'/>"), vec![(0, 2, blue), (4, 4, blue), (7, 6, blue), (0, 5, red), (0, 6, red)]),
+        ("next shape", format!("<path {ink} d='M1 1H4V7H1'/><path {ink} stroke-width='1' d='M6 2H7.5V6H6Z'/>"), vec![(0, 4, none), (1, 4, red), (3, 4, blue), (7, 4, blue), (5, 4, blue)]),
+        ("line only", "<path fill='none' stroke='#00f' stroke-width='2' d='M1 1H7V7H1'/>".into(), vec![(4, 0, blue), (0, 4, none), (3, 4, none)]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, body, dots) in cases {
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{}</svg>", body.replace("stroke-width='2' stroke-width='1'", "stroke-width='1'"));
+        let mut doc = movie(&[Tag::ShowFrame]);
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap();
+        let mut again = doc.clone();
+        let back = svg::render(&Stage::new(Arc::new(doc.clone())), id, 0).unwrap();
+        edit::replace_with(&mut again, id, back.as_bytes(), "svg").unwrap();
+        for (when, doc) in [("imported", &doc), ("exported and imported", &again)] {
+            let shot = drawing(doc, id);
+            for &(x, y, want) in &dots {
+                let got = &shot[4 * (32 * (y * 4 + 2) + x * 4 + 2)..][..4];
+                if got.iter().zip(want).any(|(a, b)| a.abs_diff(b) > 5) {
+                    wrong.push(format!("{name}, {when}, at {x}, {y}: {got:?}, not {want:?}"));
+                }
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
