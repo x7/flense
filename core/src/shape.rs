@@ -21,6 +21,7 @@ pub enum Ink {
 pub struct Outline {
     pub ink: Ink,
     pub segs: Vec<Seg>,
+    pub nonzero: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -48,25 +49,26 @@ struct Builder {
     lines: Vec<LineStyle>,
     fill_edges: Vec<Vec<Edge>>,
     line_segs: Vec<Vec<Seg>>,
+    nonzero: bool,
     out: Vec<Outline>,
 }
 
 impl Builder {
-    fn new(fills: &[FillStyle], lines: &[LineStyle]) -> Builder {
-        Builder { fills: fills.to_vec(), lines: lines.to_vec(), fill_edges: vec![Vec::new(); fills.len()], line_segs: vec![Vec::new(); lines.len()], out: Vec::new() }
+    fn new(fills: &[FillStyle], lines: &[LineStyle], nonzero: bool) -> Builder {
+        Builder { fills: fills.to_vec(), lines: lines.to_vec(), fill_edges: vec![Vec::new(); fills.len()], line_segs: vec![Vec::new(); lines.len()], nonzero, out: Vec::new() }
     }
 
     fn flush(&mut self) {
         for (style, edges) in self.fills.iter().zip(&mut self.fill_edges) {
             let segs = chain(std::mem::take(edges));
             if !segs.is_empty() {
-                self.out.push(Outline { ink: Ink::Fill(style.clone()), segs });
+                self.out.push(Outline { ink: Ink::Fill(style.clone()), segs, nonzero: self.nonzero });
             }
         }
 
         for (style, segs) in self.lines.iter().zip(&mut self.line_segs) {
             if !segs.is_empty() {
-                self.out.push(Outline { ink: Ink::Stroke(style.clone()), segs: std::mem::take(segs) });
+                self.out.push(Outline { ink: Ink::Stroke(style.clone()), segs: std::mem::take(segs), nonzero: self.nonzero });
             }
         }
     }
@@ -172,8 +174,8 @@ impl Pen {
     }
 }
 
-pub fn outlines(fills: &[FillStyle], lines: &[LineStyle], records: &[ShapeRecord]) -> Vec<Outline> {
-    let mut b = Builder::new(fills, lines);
+pub fn outlines(fills: &[FillStyle], lines: &[LineStyle], records: &[ShapeRecord], nonzero: bool) -> Vec<Outline> {
+    let mut b = Builder::new(fills, lines, nonzero);
     let mut pen = Pen::default();
     for rec in records {
         let from = (pen.x, pen.y);
@@ -217,7 +219,7 @@ pub fn outlines(fills: &[FillStyle], lines: &[LineStyle], records: &[ShapeRecord
 pub fn glyph(records: &[ShapeRecord]) -> Vec<Seg> {
     let solid = [FillStyle::Color(Color::BLACK)];
 
-    outlines(&solid, &[], records).into_iter().flat_map(|o| o.segs).collect()
+    outlines(&solid, &[], records, false).into_iter().flat_map(|o| o.segs).collect()
 }
 
 pub fn bounds(segs: &[Seg]) -> Bounds {
@@ -313,7 +315,7 @@ pub fn morph_styles(m: &DefineMorphShape, ratio: u16) -> (Vec<FillStyle>, Vec<Li
 pub fn morph(m: &DefineMorphShape, ratio: u16) -> Vec<Outline> {
     let (fills, lines, records) = morph_records(m, ratio);
 
-    outlines(&fills, &lines, &records)
+    outlines(&fills, &lines, &records, false)
 }
 
 pub fn morph_records(m: &DefineMorphShape, ratio: u16) -> (Vec<FillStyle>, Vec<LineStyle>, Vec<ShapeRecord>) {

@@ -390,3 +390,37 @@ fn open_outlines_stay_open_on_filled_svg_shapes() {
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn overlapping_fills_are_solid_unless_the_shape_wants_holes() {
+    let (red, none) = ([255, 0, 0, 255], [0; 4]);
+    let star = "d='M4 .2L6.3 7.4L.2 3H7.8L1.7 7.4Z'";
+    let cases = [
+        ("star", star.to_string(), vec![(3, 4, red), (4, 4, red), (3, 2, red), (0, 0, none), (4, 7, none)]),
+        ("star with a hole", format!("fill-rule='evenodd' {star}"), vec![(3, 4, none), (4, 4, none), (3, 2, red), (0, 0, none)]),
+        ("two squares", "d='M0 0H5V5H0ZM3 3H8V8H3Z'".into(), vec![(1, 1, red), (3, 3, red), (4, 4, red), (6, 6, red), (6, 1, none)]),
+        ("ring", "d='M0 0H8V8H0ZM2 2V6H6V2Z'".into(), vec![(1, 1, red), (7, 4, red), (3, 3, none), (5, 5, none)]),
+        ("even-odd ring", "fill-rule='evenodd' d='M0 0H8V8H0ZM2 2H6V6H2Z'".into(), vec![(1, 1, red), (7, 4, red), (3, 3, none), (5, 5, none)]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, path, dots) in cases {
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><path fill='red' {path}/></svg>");
+        let mut doc = movie(&[Tag::ShowFrame]);
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap();
+        let saved = Document::from_bytes(&doc.path, &doc.to_bytes(Compression::None).unwrap()).unwrap();
+        let mut again = doc.clone();
+        let back = svg::render(&Stage::new(Arc::new(doc.clone())), id, 0).unwrap();
+        edit::replace_with(&mut again, id, back.as_bytes(), "svg").unwrap();
+        for (when, doc) in [("imported", &doc), ("saved", &saved), ("exported and imported", &again)] {
+            let shot = drawing(doc, id);
+            for &(x, y, want) in &dots {
+                let got = &shot[4 * (32 * (y * 4 + 2) + x * 4 + 2)..][..4];
+                if got != want {
+                    wrong.push(format!("{name}, {when}, at {x}, {y}: {got:?}, not {want:?}"));
+                }
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

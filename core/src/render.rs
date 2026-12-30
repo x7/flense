@@ -3,7 +3,7 @@ use std::hash::Hash;
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::{Mutex, RwLock};
-use swf::{BlendMode, ButtonState, Color, FillStyle, Gradient, GradientSpread, LineCapStyle, LineJoinStyle, LineStyle, Tag};
+use swf::{BlendMode, ButtonState, Color, FillStyle, Gradient, GradientSpread, LineCapStyle, LineJoinStyle, LineStyle, ShapeFlag, Tag};
 use tiny_skia::{FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, MaskType, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, PremultipliedColorU8, RadialGradient, Shader, SpreadMode, Stroke, Transform};
 
 use crate::bitmap;
@@ -22,6 +22,7 @@ const MAX_SIDE: f64 = 8192.0;
 pub struct Drawn {
     pub path: Option<Path>,
     pub ink: Ink,
+    pub rule: FillRule,
 }
 
 type Cache<K, V> = RwLock<HashMap<K, V>>;
@@ -259,7 +260,7 @@ impl Stage {
 
     pub fn outlines(&self, id: u16, ratio: u16) -> Vec<Outline> {
         match self.doc.parse_char(id) {
-            Some(Tag::DefineShape(s)) => shape::outlines(&s.styles.fill_styles, &s.styles.line_styles, &s.shape),
+            Some(Tag::DefineShape(s)) => shape::outlines(&s.styles.fill_styles, &s.styles.line_styles, &s.shape, s.flags.contains(ShapeFlag::NON_ZERO_WINDING_RULE)),
             Some(Tag::DefineMorphShape(m)) => shape::morph(&m, ratio),
             _ => Vec::new(),
         }
@@ -267,7 +268,11 @@ impl Stage {
 
     fn drawn(&self, id: u16, ratio: u16) -> Arc<Vec<Drawn>> {
         cached(&self.shapes, (id, ratio), || {
-            let list = self.outlines(id, ratio).into_iter().map(|o| Drawn { path: to_path(&o.segs, matches!(o.ink, Ink::Fill(_))), ink: o.ink }).collect();
+            let rule = |nonzero| match nonzero {
+                true => FillRule::Winding,
+                false => FillRule::EvenOdd,
+            };
+            let list = self.outlines(id, ratio).into_iter().map(|o| Drawn { path: to_path(&o.segs, matches!(o.ink, Ink::Fill(_))), ink: o.ink, rule: rule(o.nonzero) }).collect();
 
             Arc::new(list)
         })
@@ -598,7 +603,7 @@ impl Stage {
                 None => continue,
             };
             match &d.ink {
-                Ink::Fill(style) => self.with_paint(style, pass, |paint| canvas.fill_path(path, paint, FillRule::EvenOdd, ts, pass.mask)),
+                Ink::Fill(style) => self.with_paint(style, pass, |paint| canvas.fill_path(path, paint, d.rule, ts, pass.mask)),
                 Ink::Stroke(line) => self.with_paint(line.fill_style(), pass, |paint| canvas.stroke_path(path, paint, &stroke_of(line, scale), ts, pass.mask)),
             }
         }

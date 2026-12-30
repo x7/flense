@@ -181,8 +181,12 @@ impl Svg<'_> {
             Kind::Shape | Kind::Morph => {
                 let mut out = String::new();
                 for o in self.stage.outlines(id, ratio) {
+                    let rule = match o.nonzero {
+                        true => "nonzero",
+                        false => "evenodd",
+                    };
                     let line = match &o.ink {
-                        Ink::Fill(f) => format!("<path {} fill-rule=\"evenodd\" d=\"{}\"/>\n", self.paint(f, "fill"), path_data(&o.segs, true, 0.05)),
+                        Ink::Fill(f) => format!("<path {} fill-rule=\"{rule}\" d=\"{}\"/>\n", self.paint(f, "fill"), path_data(&o.segs, true, 0.05)),
                         Ink::Stroke(l) => format!("<path fill=\"none\" {} d=\"{}\"/>\n", self.stroke(l), path_data(&o.segs, false, 0.05)),
                     };
                     out.push_str(&line);
