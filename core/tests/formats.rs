@@ -424,3 +424,39 @@ fn overlapping_fills_are_solid_unless_the_shape_wants_holes() {
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn solid_and_holed_fills_can_share_an_svg() {
+    let (red, blue, black, none) = ([255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 0, 255], [0; 4]);
+    let star = "d='M4 .2L6.3 7.4L.2 3H7.8L1.7 7.4Z'";
+    let ring = "<path fill='blue' fill-rule='evenodd' d='M0 0H2V2H0ZM.5 .5H1.5V1.5H.5Z'/>";
+    let solid = vec![(16, 17, red), (16, 9, red), (0, 28, none)];
+    let cases = [
+        ("star and ring", 10, format!("<path fill='red' {star}/>{ring}"), [solid.clone(), vec![(1, 1, blue), (4, 4, none)]].concat()),
+        ("ring and star", 10, format!("{ring}<path fill='red' {star}/>"), [solid.clone(), vec![(1, 1, blue), (4, 4, none)]].concat()),
+        ("outlined star and ring", 10, format!("<path fill='red' stroke='black' stroke-width='.5' {star}/>{ring}"), vec![(16, 15, red), (16, 12, black), (16, 9, red), (1, 1, blue), (4, 4, none)]),
+        ("star in an old movie", 9, format!("<path fill='red' {star}/>"), solid),
+    ];
+    let mut wrong = Vec::new();
+    for (name, version, body, dots) in cases {
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{body}</svg>");
+        let mut data = movie(&[Tag::ShowFrame]).to_bytes(Compression::None).unwrap();
+        data[3] = version;
+        let mut doc = Document::from_bytes(Path::new("test.swf"), &data).unwrap();
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap();
+        let mut again = doc.clone();
+        let back = svg::render(&Stage::new(Arc::new(doc.clone())), id, 0).unwrap();
+        edit::replace_with(&mut again, id, back.as_bytes(), "svg").unwrap();
+        for (when, doc) in [("imported", &doc), ("exported and imported", &again)] {
+            let shot = drawing(doc, id);
+            for &(x, y, want) in &dots {
+                let got = &shot[4 * (32 * y + x)..][..4];
+                if got != want {
+                    wrong.push(format!("{name}, {when}, at {x}, {y}: {got:?}, not {want:?}"));
+                }
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

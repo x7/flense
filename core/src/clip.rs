@@ -321,7 +321,7 @@ fn draw(rings: &[Vec<Edge>], curves: &[Curve]) -> Option<Path> {
     out.finish()
 }
 
-pub fn combine(areas: &[&Area], keep: impl Fn(&[bool]) -> bool) -> Option<Area> {
+fn parts(areas: &[&Area]) -> (Vec<Side>, Vec<Curve>) {
     let mut all = Vec::new();
     let mut list = Vec::new();
     for (i, a) in areas.iter().enumerate() {
@@ -330,10 +330,22 @@ pub fn combine(areas: &[&Area], keep: impl Fn(&[bool]) -> bool) -> Option<Area> 
         all.extend(new);
     }
 
-    let odd: Vec<bool> = areas.iter().map(|a| a.evenodd).collect();
-    let list = kept(&sides(split(list), areas.len()), &odd, &keep);
+    (sides(split(list), areas.len()), all)
+}
 
-    draw(&loops(&list), &all).map(|path| Area { path, evenodd: false })
+pub fn combine(areas: &[&Area], keep: impl Fn(&[bool]) -> bool) -> Option<Area> {
+    let (list, all) = parts(areas);
+    let odd: Vec<bool> = areas.iter().map(|a| a.evenodd).collect();
+
+    draw(&loops(&kept(&list, &odd, &keep)), &all).map(|path| Area { path, evenodd: false })
+}
+
+pub fn solid(path: &Path) -> Option<Path> {
+    let (list, all) = parts(&[&Area { path: path.clone(), evenodd: false }]);
+    let [full, holed] = [false, true].map(|odd| kept(&list, &[odd], &|i: &[bool]| i[0]));
+    let ends = |l: &[Edge]| l.iter().map(|e| (e.a, e.b)).collect::<Vec<_>>();
+
+    (ends(&full) != ends(&holed)).then(|| draw(&loops(&full), &all)).flatten()
 }
 
 pub enum Fit {

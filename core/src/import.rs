@@ -12,7 +12,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::probe::Hint;
 use usvg::tiny_skia_path::{LineCap, LineJoin, Path, PathBuilder, Stroke};
 
-use crate::clip::{Area, Fit, Region, combine};
+use crate::clip::{self, Area, Fit, Region, combine};
 use crate::document::{Document, RawTag};
 use crate::edit::encode;
 use crate::export::{sound::Pcm, svg};
@@ -758,6 +758,17 @@ fn inked(l: &Layer) -> Vec<(Area, FillStyle)> {
     fill.into_iter().chain(line).collect()
 }
 
+fn evened(l: Layer) -> Vec<Layer> {
+    let path = match l.fill.is_some() && !l.evenodd {
+        true => clip::solid(&l.path),
+        false => None,
+    };
+    let Some(path) = path else { return vec![l] };
+    let line = l.line.is_some().then(|| Layer { fill: None, ..l.clone() });
+
+    [Layer { path, line: None, evenodd: true, ..l }].into_iter().chain(line).collect()
+}
+
 fn within(l: Layer, r: &Region) -> Vec<Layer> {
     let parts = inked(&l);
     let Some((widest, _)) = parts.last() else { return Vec::new() };
@@ -1036,6 +1047,10 @@ pub fn svg_in(doc: &Document, id: u16, bounds: Option<Rectangle<Twips>>, text: &
     }
 
     let nonzero = version >= 10 && list.iter().all(|l| !l.evenodd);
+    if !nonzero {
+        list = list.into_iter().flat_map(evened).collect();
+    }
+
     let mut pen = Pen::new(1.0, 1.0, false);
     let mut first = None;
     for l in &list {
