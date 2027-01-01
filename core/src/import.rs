@@ -773,7 +773,7 @@ fn dashes(path: &Path, s: &usvg::Stroke, size: f32) -> Option<StrokeDash> {
     StrokeDash::new(list, s.dashoffset())
 }
 
-fn dashed(path: Path, line: LineStyle) -> Option<Layer> {
+fn pieces(path: &Path) -> Vec<Path> {
     let mut parts = Vec::new();
     let all: Vec<_> = path.segments().collect();
     for part in all.chunk_by(|_, next| !matches!(next, PathSegment::MoveTo(_))) {
@@ -791,14 +791,28 @@ fn dashed(path: Path, line: LineStyle) -> Option<Layer> {
         parts.extend(b.finish());
     }
 
-    let reach = |p: &Path| p.bounds().width().max(p.bounds().height());
-    if line.start_cap() == LineCapStyle::Square && parts.iter().any(|p| reach(p) < 20.0) {
+    parts
+}
+
+fn speck(p: &Path, line: &LineStyle) -> bool {
+    let least = match line.start_cap() {
+        LineCapStyle::None => 0.0,
+        LineCapStyle::Round => 1.0,
+        LineCapStyle::Square => 20.0,
+    };
+
+    p.bounds().width().max(p.bounds().height()) < least
+}
+
+fn stroked(path: Path, line: LineStyle) -> Option<Layer> {
+    let parts = pieces(&path);
+    if line.start_cap() == LineCapStyle::Square && parts.iter().any(|p| speck(p, &line)) {
         return Some(Layer { path: outline(&path, &line)?, fill: Some(line.fill_style().clone()), line: None, evenodd: false });
     }
 
     let mut out = PathBuilder::new();
     for p in &parts {
-        match line.start_cap() == LineCapStyle::Round && reach(p) < 1.0 {
+        match speck(p, &line) {
             true => {
                 let a = p.points()[0];
                 out.move_to(a.x, a.y);
@@ -1038,16 +1052,22 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, ou
             }
         });
         let evenodd = p.fill().is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd);
-        let Some(cuts) = p.stroke().and_then(|s| dashes(p.data(), s, size)) else {
+        let cuts = p.stroke().and_then(|s| dashes(p.data(), s, size));
+        let dots = line.as_ref().is_some_and(|l| l.start_cap() != LineCapStyle::None && pieces(&path).iter().any(|p| speck(p, l)));
+        if cuts.is_none() && !dots {
             out.push(Layer { path, fill, line, evenodd });
             continue;
-        };
-        if fill.is_some() {
-            out.push(Layer { path, fill, line: None, evenodd });
         }
 
-        let path = p.data().dash(&cuts, size * 4.0).and_then(|d| d.transform(at));
-        out.extend(path.zip(line).and_then(|(path, line)| dashed(path, line)));
+        if fill.is_some() {
+            out.push(Layer { path: path.clone(), fill, line: None, evenodd });
+        }
+
+        let path = match cuts {
+            Some(cuts) => p.data().dash(&cuts, size * 4.0).and_then(|d| d.transform(at)),
+            None => Some(path),
+        };
+        out.extend(path.zip(line).and_then(|(path, line)| stroked(path, line)));
     }
 
     if g.clip_path().is_some() || g.mask().is_some() {

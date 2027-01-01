@@ -494,3 +494,34 @@ fn dashed_lines_keep_their_gaps() {
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn tiny_lines_with_caps_draw_dots() {
+    let (red, blue, none) = ([255, 0, 0, 255], [0, 0, 255, 255], [0; 4]);
+    let cases = [
+        ("icon dot", "<line x1='4' y1='6' x2='4.01' y2='6' stroke='red' stroke-width='2' stroke-linecap='round'/>", vec![(16, 24, red), (14, 24, red), (18, 24, red), (22, 24, none), (16, 18, none)]),
+        ("bar and dot", "<path stroke='red' stroke-width='2' stroke-linecap='round' d='M4 1V3M4 6h.01'/>", vec![(16, 8, red), (16, 18, none), (16, 24, red)]),
+        ("three dots", "<path stroke='red' stroke-width='1.5' stroke-linecap='round' d='M1 4h.01M4 4v.01M7 4h-.01'/>", vec![(4, 16, red), (10, 16, none), (16, 16, red), (22, 16, none), (28, 16, red)]),
+        ("no length at all", "<path stroke='red' stroke-width='2' stroke-linecap='round' d='M2 4h0M6 4z'/>", vec![(8, 16, red), (16, 16, none), (24, 16, red)]),
+        ("square dot", "<path stroke='red' stroke-width='2' stroke-linecap='square' d='M4 4h.01'/>", vec![(16, 16, red), (13, 13, red), (18, 18, red), (22, 16, none)]),
+        ("square dot on a slope", "<path stroke='red' stroke-width='4' stroke-linecap='square' d='M4 4l.01 .01'/>", vec![(16, 16, red), (16, 7, red), (24, 16, red), (23, 23, none), (9, 9, none)]),
+        ("flat ends", "<path stroke='red' stroke-width='2' d='M1 1h2M4 4h.01'/>", vec![(8, 4, red), (16, 14, none), (16, 18, none)]),
+        ("dot by a fill", "<path fill='blue' stroke='red' stroke-width='2' stroke-linecap='round' d='M1 1H4V4H1ZM6 6h.01'/>", vec![(10, 10, blue), (10, 4, red), (24, 24, red), (20, 14, none)]),
+        ("masked dot", "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='8' height='8'><rect width='8' height='4' fill='white'/></mask><path mask='url(#m)' stroke='red' stroke-width='4' stroke-linecap='round' d='M4 4h.01'/>", vec![(16, 12, red), (16, 20, none)]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, body, dots) in cases {
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{body}</svg>");
+        let mut doc = movie(&[Tag::ShowFrame]);
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap();
+        let shot = drawing(&doc, id);
+        for (x, y, want) in dots {
+            let got = &shot[4 * (32 * y + x)..][..4];
+            if got != want {
+                wrong.push(format!("{name} at {x}, {y}: {got:?}, not {want:?}"));
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
