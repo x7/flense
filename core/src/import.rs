@@ -10,7 +10,7 @@ use swf::{
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::probe::Hint;
-use usvg::tiny_skia_path::{LineCap, LineJoin, Path, PathBuilder, Stroke};
+use usvg::tiny_skia_path::{LineCap, LineJoin, Path, PathBuilder, PathSegment, Stroke, StrokeDash};
 
 use crate::clip::{self, Area, Fit, Region, combine};
 use crate::document::{Document, RawTag};
@@ -751,6 +751,66 @@ fn outline(path: &Path, line: &LineStyle) -> Option<Path> {
     path.stroke(&Stroke { width: line.width().get() as f32, miter_limit: limit, line_cap: cap, line_join: join, dash: None }, 1.0)
 }
 
+fn dashes(path: &Path, s: &usvg::Stroke, size: f32) -> Option<StrokeDash> {
+    let mut list = s.dasharray()?.to_vec();
+    let least = match s.linecap() {
+        usvg::LineCap::Square => 2.0 / size,
+        _ => 0.0,
+    };
+    for pair in list.chunks_exact_mut(2) {
+        let grow = (least - pair[0]).max(0.0).min(pair[1]);
+        pair[0] += grow;
+        pair[1] -= grow;
+    }
+
+    let (gaps, turn) = (list.iter().skip(1).step_by(2).sum::<f32>(), list.iter().sum::<f32>());
+    let length = path.points().windows(2).map(|w| w[0].distance(w[1])).sum::<f32>();
+    let count = length / turn * list.len() as f32 / 2.0;
+    if gaps <= 0.0 || turn * size < 2.0 || count > 500_000.0 {
+        return None;
+    }
+
+    StrokeDash::new(list, s.dashoffset())
+}
+
+fn dashed(path: Path, line: LineStyle) -> Option<Layer> {
+    let mut parts = Vec::new();
+    let all: Vec<_> = path.segments().collect();
+    for part in all.chunk_by(|_, next| !matches!(next, PathSegment::MoveTo(_))) {
+        let mut b = PathBuilder::new();
+        for s in part {
+            match *s {
+                PathSegment::MoveTo(a) => b.move_to(a.x, a.y),
+                PathSegment::LineTo(a) => b.line_to(a.x, a.y),
+                PathSegment::QuadTo(a, c) => b.quad_to(a.x, a.y, c.x, c.y),
+                PathSegment::CubicTo(a, c, d) => b.cubic_to(a.x, a.y, c.x, c.y, d.x, d.y),
+                PathSegment::Close => b.close(),
+            }
+        }
+
+        parts.extend(b.finish());
+    }
+
+    let reach = |p: &Path| p.bounds().width().max(p.bounds().height());
+    if line.start_cap() == LineCapStyle::Square && parts.iter().any(|p| reach(p) < 20.0) {
+        return Some(Layer { path: outline(&path, &line)?, fill: Some(line.fill_style().clone()), line: None, evenodd: false });
+    }
+
+    let mut out = PathBuilder::new();
+    for p in &parts {
+        match line.start_cap() == LineCapStyle::Round && reach(p) < 1.0 {
+            true => {
+                let a = p.points()[0];
+                out.move_to(a.x, a.y);
+                out.line_to(a.x + 1.0, a.y);
+            }
+            false => out.push_path(p),
+        }
+    }
+
+    Some(Layer { path: out.finish()?, fill: None, line: Some(line), evenodd: false })
+}
+
 fn inked(l: &Layer) -> Vec<(Area, FillStyle)> {
     let fill = l.fill.as_ref().map(|f| (Area { path: l.path.clone(), evenodd: l.evenodd }, f.clone()));
     let line = l.line.as_ref().and_then(|s| Some((Area { path: outline(&l.path, s)?, evenodd: false }, s.fill_style().clone())));
@@ -958,8 +1018,8 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, ou
             None => continue,
         };
         let fill = p.fill().map(|f| paint(f.paint(), f.opacity().get() * o, at, p.bounding_box(), pics));
+        let size = (at.sx * at.sy - at.kx * at.ky).abs().sqrt();
         let line = p.stroke().map(|s| {
-            let size = (at.sx * at.sy - at.kx * at.ky).abs().sqrt();
             let cap = match s.linecap() {
                 usvg::LineCap::Butt => LineCapStyle::None,
                 usvg::LineCap::Round => LineCapStyle::Round,
@@ -978,7 +1038,16 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, ou
             }
         });
         let evenodd = p.fill().is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd);
-        out.push(Layer { path, fill, line, evenodd });
+        let Some(cuts) = p.stroke().and_then(|s| dashes(p.data(), s, size)) else {
+            out.push(Layer { path, fill, line, evenodd });
+            continue;
+        };
+        if fill.is_some() {
+            out.push(Layer { path, fill, line: None, evenodd });
+        }
+
+        let path = p.data().dash(&cuts, size * 4.0).and_then(|d| d.transform(at));
+        out.extend(path.zip(line).and_then(|(path, line)| dashed(path, line)));
     }
 
     if g.clip_path().is_some() || g.mask().is_some() {
@@ -988,7 +1057,6 @@ fn layers(g: &usvg::Group, o: f32, fit: usvg::Transform, pics: &mut Pictures, ou
 }
 
 pub fn trace(pen: &mut Pen, path: &Path) {
-    use usvg::tiny_skia_path::PathSegment;
     let mut last = (0.0, 0.0);
     let mut first = (0.0, 0.0);
     let p = |q: usvg::tiny_skia_path::Point| (q.x as f64, q.y as f64);

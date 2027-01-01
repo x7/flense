@@ -460,3 +460,37 @@ fn solid_and_holed_fills_can_share_an_svg() {
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn dashed_lines_keep_their_gaps() {
+    let (red, blue, none) = ([255, 0, 0, 255], [0, 0, 255, 255], [0; 4]);
+    let gaps = vec![(4, 16, red), (12, 16, none), (20, 16, red), (28, 16, none)];
+    let cases = [
+        ("dashes", "<path stroke='red' stroke-width='2' stroke-dasharray='2' d='M0 4H8'/>", gaps.clone()),
+        ("offset dashes", "<path stroke='red' stroke-width='2' stroke-dasharray='2' stroke-dashoffset='2' d='M0 4H8'/>", vec![(4, 16, none), (12, 16, red), (20, 16, none), (28, 16, red)]),
+        ("stretched dashes", "<path transform='scale(4 1)' stroke='red' stroke-width='2' stroke-dasharray='.5' d='M0 4H2'/>", gaps),
+        ("curved dashes", "<circle cx='4' cy='4' r='3' fill='none' stroke='red' stroke-dasharray='4.712'/>", vec![(24, 24, red), (7, 24, none), (7, 7, red), (24, 7, none)]),
+        ("round dots", "<path stroke='red' stroke-width='2' stroke-linecap='round' stroke-dasharray='0 4' d='M2 4H7'/>", vec![(8, 16, red), (16, 16, none), (24, 16, red)]),
+        ("dot on the end", "<path stroke='red' stroke-width='2' stroke-linecap='round' stroke-dasharray='0 4' d='M2 4H6.004'/>", vec![(8, 16, red), (16, 16, none), (24, 16, red)]),
+        ("square dots on a slope", "<path stroke='red' stroke-width='4' stroke-linecap='square' stroke-dasharray='0 20' d='M4 4L6 7.464'/>", vec![(16, 16, red), (25, 18, red), (6, 13, red), (23, 23, none), (8, 8, none)]),
+        ("dashes around a fill", "<path fill='blue' stroke='red' stroke-width='2' stroke-dasharray='3' d='M1 1H7V7H1Z'/>", vec![(16, 16, blue), (8, 4, red), (22, 2, none), (22, 6, blue)]),
+        ("no gaps", "<path stroke='red' stroke-width='2' stroke-dasharray='2 0' d='M0 4H8'/>", vec![(4, 16, red), (8, 16, red), (12, 16, red), (28, 16, red)]),
+        ("all gap", "<path fill='blue' stroke='red' stroke-width='2' stroke-dasharray='99' stroke-dashoffset='99' d='M1 1H7V7H1Z'/>", vec![(16, 16, blue), (16, 2, none)]),
+        ("masked dashes", "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='8' height='8'><rect width='8' height='4' fill='white'/></mask><path mask='url(#m)' stroke='red' stroke-width='2' stroke-dasharray='2' d='M0 4H8'/>", vec![(4, 14, red), (4, 18, none), (12, 14, none), (20, 14, red)]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, body, dots) in cases {
+        let text = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{body}</svg>");
+        let mut doc = movie(&[Tag::ShowFrame]);
+        let id = doc.add_bytes(text.as_bytes(), "svg", "").unwrap();
+        let shot = drawing(&doc, id);
+        for (x, y, want) in dots {
+            let got = &shot[4 * (32 * y + x)..][..4];
+            if got != want {
+                wrong.push(format!("{name} at {x}, {y}: {got:?}, not {want:?}"));
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
